@@ -309,7 +309,7 @@ export default function AuthScreen() {
                   style={styles.textInput}
                   value={name}
                   onChangeText={setName}
-                  placeholder="Aarav Sharma"
+                  placeholder={authTab === 'staff' ? 'Rajesh Deshmukh' : 'Aarav Sharma'}
                   placeholderTextColor={COLORS.textSecondary}
                   editable={!otpSent}
                 />
@@ -412,6 +412,8 @@ export default function AuthScreen() {
                     ? 'Continue'
                     : isSubmitting
                     ? 'Signing in...'
+                    : authTab === 'staff'
+                    ? 'Verify & open staff terminal'
                     : 'Verify & start shopping'}
                 </Text>
               </TouchableOpacity>

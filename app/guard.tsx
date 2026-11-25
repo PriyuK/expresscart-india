@@ -15,6 +15,7 @@ import * as Haptics from 'expo-haptics';
 import {
   Check,
   QrCode,
+  ScanLine,
   Search,
   RefreshCw,
   LogOut,
@@ -167,6 +168,7 @@ export default function GuardAuditScreen() {
     userProfile,
     logoutUser,
     catalogCache,
+    syncStoreCatalogApi,
     upsertCatalogProduct,
     lastExitPass,
     orderHistory,
@@ -174,7 +176,6 @@ export default function GuardAuditScreen() {
     markOrderExitVerified,
     sendOrderToCounter,
     verifyOrderWithPhysicalBill,
-    adjustTrustScore,
   } = useCartStore();
 
   const COLORS = getThemeColors(isDarkMode);
@@ -208,6 +209,7 @@ export default function GuardAuditScreen() {
   const [invSearch, setInvSearch] = useState('');
   const [editingProduct, setEditingProduct] = useState<CatalogItem | null>(null);
   const [showProductModal, setShowProductModal] = useState(false);
+  const [showItemBarcodeScanner, setShowItemBarcodeScanner] = useState(false);
   const [formBarcode, setFormBarcode] = useState('');
   const [formName, setFormName] = useState('');
   const [formBrand, setFormBrand] = useState('');
@@ -225,8 +227,9 @@ export default function GuardAuditScreen() {
   useEffect(() => {
     if (isStaff) {
       fetchOrderHistory();
+      syncStoreCatalogApi();
     }
-  }, [isStaff, fetchOrderHistory]);
+  }, [isStaff, fetchOrderHistory, syncStoreCatalogApi]);
 
   const catalogByBarcode = useMemo(() => {
     const map: Record<string, CatalogItem> = { ...CATALOG_BY_BARCODE };
@@ -356,11 +359,24 @@ export default function GuardAuditScreen() {
         loadExitPass(matchedOrder);
         return;
       }
+      if (/^EXP-IN-/i.test(trimmed)) {
+        callBackendApi('/api/orders', {
+          method: 'GET',
+          query: { orderId: trimmed.toUpperCase() },
+        }).then((res) => {
+          if (res?.ok && res.exitPass) {
+            loadExitPass(res.exitPass as ExitPassPayload);
+          } else {
+            setScanError(`No order found matching "${trimmed}".`);
+          }
+        });
+        return;
+      }
     }
     setScanError(`No order found matching "${trimmed}".`);
   };
 
-  const handleOrderLookup = () => {
+  const handleOrderLookup = async () => {
     const q = orderLookupInput.trim();
     if (!q) return;
     const match = liveOrders.find(
@@ -371,9 +387,33 @@ export default function GuardAuditScreen() {
     if (match) {
       loadExitPass(match);
       setOrderLookupInput('');
-    } else {
-      setScanError(`No order found matching "${q}".`);
+      return;
     }
+
+    const cleanDigits = q.replace(/\D/g, '');
+    if (cleanDigits.length === 10 && !q.toUpperCase().startsWith('EXP-')) {
+      const phoneRes = await callBackendApi('/api/orders', {
+        method: 'GET',
+        query: { phone: cleanDigits },
+      });
+      if (phoneRes?.ok && Array.isArray(phoneRes.orders) && phoneRes.orders.length > 0) {
+        loadExitPass(phoneRes.orders[0] as ExitPassPayload);
+        setOrderLookupInput('');
+        return;
+      }
+    } else {
+      const orderRes = await callBackendApi('/api/orders', {
+        method: 'GET',
+        query: { orderId: q.toUpperCase() },
+      });
+      if (orderRes?.ok && orderRes.exitPass) {
+        loadExitPass(orderRes.exitPass as ExitPassPayload);
+        setOrderLookupInput('');
+        return;
+      }
+    }
+
+    setScanError(`No order found matching "${q}".`);
   };
 
   const handleReverseGuardItemScan = (barcodeInput: string) => {
@@ -397,7 +437,17 @@ export default function GuardAuditScreen() {
       });
     } else {
       playGuardAlertTone('high_risk');
-      adjustTrustScore(-15);
+      setScannedPass((prev) =>
+        prev
+          ? {
+              ...prev,
+              customerTrustScore: Math.max(
+                0,
+                (prev.customerTrustScore ?? 95) - 15
+              ),
+            }
+          : prev
+      );
       setReverseScanResult({
         status: 'UNPAID_THEFT_CAUGHT',
         barcode,
@@ -443,6 +493,7 @@ export default function GuardAuditScreen() {
   };
 
   const openEditModal = (product?: CatalogItem) => {
+    setShowItemBarcodeScanner(false);
     if (product) {
       setEditingProduct(product);
       setFormBarcode(product.barcode);
@@ -622,7 +673,10 @@ export default function GuardAuditScreen() {
               <ScannerView
                 onScan={handleScanData}
                 isScanning={true}
-                manualPlaceholder="Enter order ID (EXP-IN-...)"
+                scanMode="qr"
+                showManualEntry={false}
+                hudPrompt="Scan customer exit QR"
+                cooldownLabel="Opening exit pass..."
               />
             </View>
 
@@ -675,55 +729,53 @@ export default function GuardAuditScreen() {
                     return (
                       <TouchableOpacity
                         key={order.orderId}
-                        style={styles.queueOrderCard}
+                        style={styles.queueOrderCardCol}
                         onPress={() => loadExitPass(order)}
                         activeOpacity={0.78}
                       >
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <View style={styles.queueTopRow}>
-                            <Text style={styles.queueOrderId} numberOfLines={1}>
-                              {order.orderId}
-                            </Text>
-                            <View style={styles.queueBadgesRow}>
-                              <View
-                                style={[
-                                  styles.discountTag,
-                                  trustMeta.isHighRisk && styles.riskTag,
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.discountTagText,
-                                    trustMeta.isHighRisk && styles.riskTagText,
-                                  ]}
-                                >
-                                  {trustMeta.tierLabel}
-                                </Text>
-                              </View>
-                              <View style={styles.discountTag}>
-                                <Text style={styles.discountTagText}>
-                                  {order.exitVerified &&
-                                  order.verificationMode ===
-                                    'PHYSICAL_COUNTER_BILL'
-                                    ? 'Counter bill'
-                                    : order.exitVerified
-                                    ? 'Verified'
-                                    : order.requiresCounterCheckout ||
-                                      order.counterStatus === 'SENT_TO_COUNTER'
-                                    ? 'At counter'
-                                    : 'Waiting'}
-                                </Text>
-                              </View>
-                            </View>
-                          </View>
-                          <Text style={styles.queueSubText} numberOfLines={1}>
-                            {order.customerName || 'Shopper'} ·{' '}
-                            {order.totalItemCount} items ·{' '}
-                            {((order.cartWeightGrams || 0) / 1000).toFixed(2)} kg
+                        <View style={styles.queueTopRow}>
+                          <Text style={styles.queueOrderId}>
+                            {order.orderId}
+                          </Text>
+                          <Text style={styles.queueOrderPrice}>
+                            ₹{order.totalPrice}
                           </Text>
                         </View>
-                        <Text style={styles.queueOrderPrice}>
-                          ₹{order.totalPrice}
+                        <View style={styles.queueBadgesRowLeft}>
+                          <View
+                            style={[
+                              styles.discountTag,
+                              trustMeta.isHighRisk && styles.riskTag,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.discountTagText,
+                                trustMeta.isHighRisk && styles.riskTagText,
+                              ]}
+                            >
+                              {trustMeta.tierLabel}
+                            </Text>
+                          </View>
+                          <View style={styles.discountTag}>
+                            <Text style={styles.discountTagText}>
+                              {order.exitVerified &&
+                              order.verificationMode ===
+                                'PHYSICAL_COUNTER_BILL'
+                                ? 'Counter bill'
+                                : order.exitVerified
+                                ? 'Verified'
+                                : order.requiresCounterCheckout ||
+                                  order.counterStatus === 'SENT_TO_COUNTER'
+                                ? 'At counter'
+                                : 'Waiting'}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={styles.queueSubText} numberOfLines={1}>
+                          {order.customerName || 'Shopper'} ·{' '}
+                          {order.totalItemCount} items ·{' '}
+                          {((order.cartWeightGrams || 0) / 1000).toFixed(2)} kg
                         </Text>
                       </TouchableOpacity>
                     );
@@ -920,6 +972,10 @@ export default function GuardAuditScreen() {
                   <ScannerView
                     onScan={handleReverseGuardItemScan}
                     isScanning={true}
+                    scanMode="barcode"
+                    showManualEntry={false}
+                    hudPrompt="Center item barcode in frame"
+                    cooldownLabel="Checking item..."
                   />
                 </View>
               )}
@@ -1175,8 +1231,30 @@ export default function GuardAuditScreen() {
                   allTrue[i.barcode] = true;
                 });
                 setCheckedItems(allTrue);
+                const wasAlreadyApproved = gateApproved;
                 setGateApproved(true);
-                adjustTrustScore(1);
+                setScannedPass((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        exitVerified: true,
+                        customerTrustScore:
+                          !wasAlreadyApproved && prev.customerPhone
+                            ? Math.min(100, (prev.customerTrustScore ?? 95) + 1)
+                            : prev.customerTrustScore,
+                      }
+                    : prev
+                );
+                if (!wasAlreadyApproved && scannedPass.customerPhone) {
+                  callBackendApi('/api/auth', {
+                    method: 'POST',
+                    body: {
+                      action: 'adjust-trust',
+                      phone: scannedPass.customerPhone,
+                      trustDelta: 1,
+                    },
+                  });
+                }
                 await markOrderExitVerified(
                   scannedPass.orderId,
                   userProfile?.employeeId
@@ -1280,7 +1358,10 @@ export default function GuardAuditScreen() {
         visible={showProductModal}
         animationType="fade"
         transparent
-        onRequestClose={() => setShowProductModal(false)}
+        onRequestClose={() => {
+          setShowItemBarcodeScanner(false);
+          setShowProductModal(false);
+        }}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
@@ -1290,7 +1371,10 @@ export default function GuardAuditScreen() {
               </Text>
               <TouchableOpacity
                 style={styles.signOutTouch}
-                onPress={() => setShowProductModal(false)}
+                onPress={() => {
+                  setShowItemBarcodeScanner(false);
+                  setShowProductModal(false);
+                }}
               >
                 <X
                   size={ICON.size}
@@ -1302,15 +1386,49 @@ export default function GuardAuditScreen() {
 
             <ScrollView showsVerticalScrollIndicator={false}>
               <View style={styles.formList}>
-                <View>
+                <View style={{ gap: SPACING.sm }}>
                   <Text style={styles.fieldLabel}>Barcode</Text>
-                  <TextInput
-                    style={styles.lookupInput}
-                    value={formBarcode}
-                    onChangeText={setFormBarcode}
-                    editable={!editingProduct}
-                    keyboardType="numeric"
-                  />
+                  <View style={styles.lookupBarRow}>
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={formBarcode}
+                      onChangeText={setFormBarcode}
+                      editable={!editingProduct}
+                      keyboardType="numeric"
+                    />
+                    {!editingProduct && (
+                      <TouchableOpacity
+                        style={styles.cameraIconBtn}
+                        onPress={() =>
+                          setShowItemBarcodeScanner((prev) => !prev)
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel="Scan product barcode"
+                      >
+                        <ScanLine
+                          size={ICON.size}
+                          color={COLORS.textPrimary}
+                          strokeWidth={ICON.strokeWidth}
+                        />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {!editingProduct && showItemBarcodeScanner && (
+                    <View style={styles.inlineSpotScannerBox}>
+                      <ScannerView
+                        scanMode="barcode"
+                        isScanning={true}
+                        showManualEntry={false}
+                        hudPrompt="Scan product barcode"
+                        cooldownLabel="Barcode captured"
+                        onScan={(code) => {
+                          setFormBarcode(code);
+                          setShowItemBarcodeScanner(false);
+                        }}
+                      />
+                    </View>
+                  )}
                 </View>
 
                 <View>
@@ -1342,6 +1460,32 @@ export default function GuardAuditScreen() {
                       value={formUnit}
                       onChangeText={setFormUnit}
                       placeholder="1 kg"
+                      placeholderTextColor={COLORS.textSecondary}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLabel}>Weight (grams)</Text>
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={formWeightGrams}
+                      onChangeText={(t) =>
+                        setFormWeightGrams(t.replace(/\D/g, ''))
+                      }
+                      placeholder="500"
+                      placeholderTextColor={COLORS.textSecondary}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLabel}>Aisle</Text>
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={formAisle}
+                      onChangeText={setFormAisle}
+                      placeholder="Aisle 01"
                       placeholderTextColor={COLORS.textSecondary}
                     />
                   </View>
@@ -1566,7 +1710,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     paddingBottom: SPACING.xl,
   },
   scannerBox: {
-    height: 196,
+    height: 224,
     backgroundColor: COLORS.surface,
   },
   panelSection: {
@@ -1652,6 +1796,12 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     padding: SPACING.page,
     gap: SPACING.md,
   },
+  queueOrderCardCol: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.card,
+    padding: SPACING.page,
+    gap: 6,
+  },
   queueTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1677,12 +1827,11 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.discountText,
   },
-  queueBadgesRow: {
+  queueBadgesRowLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     flexWrap: 'wrap',
-    justifyContent: 'flex-end',
   },
   riskTag: {
     backgroundColor: COLORS.dangerBg,

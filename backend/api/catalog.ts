@@ -52,7 +52,7 @@ export default async function handler(req: any, res: any) {
         NONE: undefined,
         BOGO: 'Buy 1 Get 1 Free',
         BUY_2_EXTRA_10_OFF: 'Buy 2+ get extra 10% off',
-        BUY_3_FLAT_15_OFF: 'Buy 3+ get 15% off',
+        BUY_3_GET_15_OFF: 'Buy 3+ get 15% off',
       };
 
       const itemToSave: BackendCatalogItem = {
