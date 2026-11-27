@@ -3,6 +3,7 @@ import {
   dbUpsertProduct,
 } from '../db/database';
 import { BackendCatalogItem } from '../db/seedData';
+import { fetchOpenSourceDummyProducts } from '../lib/openSourceCatalog';
 
 function haversineDistanceKm(
   lat1: number,
@@ -37,7 +38,31 @@ export default async function handler(req: any, res: any) {
       typeof req.body === 'string'
         ? JSON.parse(req.body || '{}')
         : req.body || {};
-    const { action, product } = body;
+    const { action, product, source } = body;
+
+    if (action === 'import-open-source') {
+      const resolvedSource =
+        source === 'openfoodfacts' ? 'openfoodfacts' : 'dummyjson';
+      try {
+        const imported = await fetchOpenSourceDummyProducts(resolvedSource);
+        for (const item of imported) {
+          await dbUpsertProduct(item);
+        }
+        const { products } = await dbGetCatalogAndStores();
+        return res.status(200).json({
+          ok: true,
+          source: resolvedSource,
+          importedCount: imported.length,
+          skuCount: products.length,
+          catalog: products,
+        });
+      } catch (err: any) {
+        return res.status(502).json({
+          ok: false,
+          error: err?.message || 'Failed to fetch open-source products',
+        });
+      }
+    }
 
     if (action === 'upsert-product' && product && product.barcode) {
       const cleanBarcode = String(product.barcode).trim();
@@ -95,7 +120,20 @@ export default async function handler(req: any, res: any) {
     return res.status(400).json({ ok: false, error: 'Invalid catalog mutation' });
   }
 
-  const { stores, products, source } = await dbGetCatalogAndStores();
+  const { stores, products: initialProducts, source } = await dbGetCatalogAndStores();
+  let products = initialProducts;
+  if (products.length === 0) {
+    try {
+      const imported = await fetchOpenSourceDummyProducts('dummyjson');
+      for (const item of imported) {
+        await dbUpsertProduct(item);
+      }
+      const refreshed = await dbGetCatalogAndStores();
+      products = refreshed.products;
+    } catch {
+      // Return empty catalog if external fetch fails offline
+    }
+  }
   const { store, lat, lng } = req.query || {};
 
   let matchedStore = stores[0];

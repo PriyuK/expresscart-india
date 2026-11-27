@@ -197,24 +197,128 @@ const server = http.createServer((req, res) => {
     }
 
     if (pathname === '/api/catalog') {
+      const importFromOpenSource = async (source = 'dummyjson', replaceExisting = false) => {
+        const url =
+          source === 'openfoodfacts'
+            ? 'https://world.openfoodfacts.org/api/v2/search?countries_tags_en=india&page_size=50&fields=code,product_name,brands,quantity,product_quantity,categories_tags,image_front_small_url'
+            : 'https://dummyjson.com/products?limit=100';
+        const apiRes = await fetch(url, {
+          headers: { Accept: 'application/json', 'User-Agent': 'ExpressCartIndia/1.0' },
+        });
+        if (!apiRes.ok) {
+          throw new Error(`Open-source API returned ${apiRes.status}`);
+        }
+        const data = await apiRes.json();
+        const rawProducts = Array.isArray(data?.products) ? data.products : [];
+        if (replaceExisting) {
+          db.productsByBarcode = {};
+        }
+        let importedCount = 0;
+
+        rawProducts.forEach((p, idx) => {
+          const barcode =
+            source === 'openfoodfacts'
+              ? String(p?.code || '').trim()
+              : String(p?.meta?.barcode || '').trim() ||
+                `8909900${String(p.id || idx + 1).padStart(6, '0')}`;
+          const name =
+            source === 'openfoodfacts'
+              ? String(p?.product_name || '').trim()
+              : String(p?.title || '').trim();
+          if (!barcode || !name) return;
+
+          const brand =
+            source === 'openfoodfacts'
+              ? String(p.brands || 'Store Select').split(',')[0].trim()
+              : String(p.brand || 'FreshMart').trim();
+          const weightGrams =
+            source === 'openfoodfacts'
+              ? Math.max(50, Math.round(Number(p.product_quantity) || 250))
+              : Math.max(50, Math.round((Number(p.weight) || 1) * 150));
+          const storePrice =
+            source === 'openfoodfacts'
+              ? 40 + ((idx * 35) % 260)
+              : Math.max(20, Math.round((Number(p.price) || 2.5) * 45));
+          const mrp = Math.round(storePrice * 1.12);
+
+          db.productsByBarcode[barcode] = {
+            barcode,
+            name,
+            brand,
+            unit: source === 'openfoodfacts' ? String(p.quantity || `${weightGrams} g`) : `${weightGrams} g`,
+            category: 'Staples & Grains',
+            mrp,
+            storePrice,
+            weightGrams,
+            emoji: (brand || name).replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase() || 'OS',
+            bgColor: '#FEF3C7',
+            accentColor: '#92400E',
+            aisle: `Aisle 0${(idx % 6) + 1}`,
+            gstPercent: 5,
+            offerType: idx % 3 === 0 ? 'BUY_2_EXTRA_10_OFF' : 'NONE',
+            offerTag: idx % 3 === 0 ? 'Buy 2+ get extra 10% off' : undefined,
+            packageColorHex: '#D97706',
+            packageColorName: 'Open-Source Retail Pack',
+            imageUrl:
+              source === 'openfoodfacts'
+                ? p.image_front_small_url || undefined
+                : p.thumbnail || undefined,
+          };
+          importedCount += 1;
+        });
+
+        saveDb(db);
+        return importedCount;
+      };
+
       if (req.method === 'POST' || req.method === 'PUT') {
+        if (body.action === 'import-open-source') {
+          const source = body.source === 'openfoodfacts' ? 'openfoodfacts' : 'dummyjson';
+          try {
+            const importedCount = await importFromOpenSource(source, true);
+            const allProducts = Object.values(db.productsByBarcode);
+            return sendJson(res, 200, {
+              ok: true,
+              source,
+              importedCount,
+              catalog: allProducts,
+              customProducts: allProducts,
+            });
+          } catch (err) {
+            return sendJson(res, 502, {
+              ok: false,
+              error: err?.message || 'Failed to fetch open-source products',
+            });
+          }
+        }
         if (body.action === 'upsert-product' && body.product?.barcode) {
           db.productsByBarcode[body.product.barcode] = body.product;
           saveDb(db);
+          const allProducts = Object.values(db.productsByBarcode);
           return sendJson(res, 200, {
             ok: true,
             product: body.product,
-            customProducts: Object.values(db.productsByBarcode),
+            catalog: allProducts,
+            customProducts: allProducts,
           });
         }
         return sendJson(res, 400, { ok: false, error: 'Invalid product payload' });
       }
+
+      if (Object.keys(db.productsByBarcode).length === 0) {
+        try {
+          await importFromOpenSource('dummyjson', true);
+        } catch {}
+      }
+      const allProducts = Object.values(db.productsByBarcode);
       return sendJson(res, 200, {
         ok: true,
         syncedAt: new Date().toISOString(),
         store: PILOT_STORE_BRANCHES[0],
         allStores: PILOT_STORE_BRANCHES,
-        customProducts: Object.values(db.productsByBarcode),
+        skuCount: allProducts.length,
+        catalog: allProducts,
+        customProducts: allProducts,
       });
     }
 

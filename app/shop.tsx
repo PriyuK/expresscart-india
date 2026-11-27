@@ -49,6 +49,7 @@ export default function ShopScreen() {
   const {
     isDarkMode,
     catalogCache,
+    importOpenSourceProducts,
     items,
     familySecondaryItems,
     activeCartSlot,
@@ -72,6 +73,8 @@ export default function ShopScreen() {
   const [activeTab, setActiveTab] = useState<'cart' | 'catalog'>('cart');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [importingCatalog, setImportingCatalog] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -507,6 +510,29 @@ export default function ShopScreen() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.categoryScroll}
               >
+                <TouchableOpacity
+                  style={[
+                    styles.catPill,
+                    { backgroundColor: COLORS.tagBg, borderColor: COLORS.accent },
+                  ]}
+                  disabled={importingCatalog}
+                  onPress={async () => {
+                    setImportingCatalog(true);
+                    setImportFeedback(null);
+                    const result = await importOpenSourceProducts('dummyjson');
+                    setImportingCatalog(false);
+                    setImportFeedback(
+                      result.ok
+                        ? `Imported ${result.importedCount} demo products`
+                        : result.error || 'Import failed'
+                    );
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.catPillText, { color: COLORS.accent }]}>
+                    {importingCatalog ? 'Importing...' : '+ Load DummyJSON items'}
+                  </Text>
+                </TouchableOpacity>
                 {STORE_CATEGORIES.map((cat) => {
                   const active = cat === selectedCategory;
                   return (
@@ -528,6 +554,18 @@ export default function ShopScreen() {
                   );
                 })}
               </ScrollView>
+              {importFeedback && (
+                <Text
+                  style={{
+                    color: COLORS.textSecondary,
+                    fontSize: TYPOGRAPHY.captionSize,
+                    paddingHorizontal: SPACING.page,
+                    paddingTop: 4,
+                  }}
+                >
+                  {importFeedback}
+                </Text>
+              )}
             </View>
 
             <FlatList
@@ -537,7 +575,7 @@ export default function ShopScreen() {
               renderItem={({ item }) => {
                 const qty = qtyByBarcode[item.barcode] || 0;
                 const unitSave = Math.max(0, item.mrp - item.storePrice);
-                const imageUri = getProductImage(item.barcode);
+                const imageUri = getProductImage(item.barcode, item.imageUrl);
 
                 return (
                   <View style={styles.itemCard}>

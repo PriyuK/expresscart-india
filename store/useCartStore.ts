@@ -159,6 +159,9 @@ interface CartState {
   upsertCatalogProduct: (
     product: Partial<CatalogItem> & { barcode: string }
   ) => Promise<CatalogItem>;
+  importOpenSourceProducts: (
+    source?: 'dummyjson' | 'openfoodfacts'
+  ) => Promise<{ ok: boolean; importedCount: number; error?: string }>;
   toggleOfflineDeadZone: () => void;
 
   // Cart & Family Multi-Cart State
@@ -607,6 +610,45 @@ export const useCartStore = create<CartState>()(
         }
 
         return newItem;
+      },
+
+      importOpenSourceProducts: async (source = 'dummyjson') => {
+        const state = get();
+        const res = await callBackendApi('/api/catalog', {
+          method: 'POST',
+          body: {
+            action: 'import-open-source',
+            source,
+          },
+          isOfflineDeadZone: state.isOfflineDeadZone,
+        });
+
+        if (!res?.ok) {
+          return {
+            ok: false,
+            importedCount: 0,
+            error: res?.error || 'Unable to import open-source products',
+          };
+        }
+
+        if (Array.isArray(res.catalog)) {
+          set({
+            catalogCache: res.catalog,
+            backendConnected: true,
+            lastCatalogSyncTime: new Date().toLocaleTimeString(),
+          });
+        } else if (Array.isArray(res.customProducts)) {
+          set({
+            catalogCache: res.customProducts,
+            backendConnected: true,
+            lastCatalogSyncTime: new Date().toLocaleTimeString(),
+          });
+        }
+
+        return {
+          ok: true,
+          importedCount: Number(res.importedCount) || 0,
+        };
       },
 
       toggleOfflineDeadZone: () =>
