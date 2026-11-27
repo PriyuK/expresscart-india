@@ -22,6 +22,36 @@ declare module 'crypto' {
       digest(encoding: 'hex' | 'base64'): string;
     };
   };
+  export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
+}
+
+declare module 'razorpay' {
+  export interface RazorpayOrderCreateParams {
+    amount: number;
+    currency: string;
+    receipt?: string;
+    notes?: Record<string, string>;
+  }
+
+  export interface RazorpayOrder {
+    id: string;
+    amount: number;
+    currency: string;
+    receipt?: string;
+    status?: string;
+  }
+
+  export interface RazorpayPaymentList {
+    items?: Array<Record<string, any>>;
+  }
+
+  export default class Razorpay {
+    constructor(options: { key_id: string; key_secret: string });
+    orders: {
+      create(params: RazorpayOrderCreateParams): Promise<RazorpayOrder>;
+      fetchPayments(orderId: string): Promise<RazorpayPaymentList>;
+    };
+  }
 }
 
 declare module 'fs' {
@@ -40,4 +70,5 @@ declare module 'os' {
 
 declare var process: {
   env: Record<string, string | undefined>;
+  cwd(): string;
 };

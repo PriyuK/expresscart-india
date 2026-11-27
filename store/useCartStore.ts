@@ -112,6 +112,17 @@ export interface ExitPassPayload {
     | 'COUNTER_HANDOFF_PAID'
     | 'COUNTER_ADDON_PAID'
     | 'COUNTER_FULL_REBILL_REFUND';
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  paymentStatus?: 'PENDING' | 'PAID' | 'FAILED';
+  paymentEvents?: Array<{
+    event: string;
+    status: string;
+    paymentId?: string;
+    eventId?: string;
+    description?: string;
+    timestamp: string;
+  }>;
 }
 
 export const COUNTER_CHECKOUT_TRUST_THRESHOLD = 40;
@@ -216,6 +227,7 @@ interface CartState {
     paymentMethod?: string,
     options?: { requiresCounterCheckout?: boolean }
   ) => ExitPassPayload;
+  recordVerifiedExitPass: (pass: ExitPassPayload) => void;
 }
 
 export function computeInternalCheckoutTrustDelta(
@@ -1402,6 +1414,16 @@ export const useCartStore = create<CartState>()(
         });
 
         return payload;
+      },
+
+      recordVerifiedExitPass: (pass: ExitPassPayload) => {
+        set((prev) => ({
+          lastExitPass: pass,
+          orderHistory: [
+            pass,
+            ...(prev.orderHistory || []).filter((o) => o.orderId !== pass.orderId).slice(0, 19),
+          ],
+        }));
       },
     }),
     {

@@ -257,7 +257,9 @@ export default function GuardAuditScreen() {
     const isHighRiskPass =
       (pass.customerTrustScore ?? 95) < 70 ||
       (pass.securityFlags || []).length > 0 ||
-      Boolean(pass.requiresCounterCheckout);
+      Boolean(pass.requiresCounterCheckout) ||
+      pass.paymentStatus === 'PENDING' ||
+      pass.paymentStatus === 'FAILED';
     if (!options?.onlyAlertIfHighRisk || isHighRiskPass) {
       playGuardAlertTone(isHighRiskPass ? 'high_risk' : 'clean');
     }
@@ -1221,54 +1223,93 @@ export default function GuardAuditScreen() {
             </View>
 
             {/* Primary Action: Approve Gate */}
-            <TouchableOpacity
-              style={styles.primaryButton}
-              activeOpacity={0.88}
-              disabled={scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL'}
-              onPress={async () => {
-                const allTrue: Record<string, boolean> = {};
-                (scannedPass.auditItems || []).forEach((i) => {
-                  allTrue[i.barcode] = true;
-                });
-                setCheckedItems(allTrue);
-                const wasAlreadyApproved = gateApproved;
-                setGateApproved(true);
-                setScannedPass((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        exitVerified: true,
-                        customerTrustScore:
-                          !wasAlreadyApproved && prev.customerPhone
-                            ? Math.min(100, (prev.customerTrustScore ?? 95) + 1)
-                            : prev.customerTrustScore,
+            {(() => {
+              const isPaymentUnconfirmed =
+                scannedPass.paymentStatus === 'PENDING' ||
+                scannedPass.paymentStatus === 'FAILED';
+              return (
+                <>
+                  {isPaymentUnconfirmed && (
+                    <View
+                      style={{
+                        backgroundColor: COLORS.dangerBg,
+                        borderRadius: RADIUS.md,
+                        padding: SPACING.md,
+                        marginBottom: SPACING.sm,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: COLORS.dangerText,
+                          fontFamily: FONTS.sans,
+                          fontSize: TYPOGRAPHY.captionSize,
+                          fontWeight: TYPOGRAPHY.weightSemibold,
+                        }}
+                      >
+                        Payment {scannedPass.paymentStatus} — do not release cart until payment is confirmed or settled at the counter.
+                      </Text>
+                    </View>
+                  )}
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryButton,
+                      isPaymentUnconfirmed && { opacity: 0.55 },
+                    ]}
+                    activeOpacity={0.88}
+                    disabled={
+                      scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL' ||
+                      isPaymentUnconfirmed
+                    }
+                    onPress={async () => {
+                      if (isPaymentUnconfirmed) return;
+                      const allTrue: Record<string, boolean> = {};
+                      (scannedPass.auditItems || []).forEach((i) => {
+                        allTrue[i.barcode] = true;
+                      });
+                      setCheckedItems(allTrue);
+                      const wasAlreadyApproved = gateApproved;
+                      setGateApproved(true);
+                      setScannedPass((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              exitVerified: true,
+                              customerTrustScore:
+                                !wasAlreadyApproved && prev.customerPhone
+                                  ? Math.min(100, (prev.customerTrustScore ?? 95) + 1)
+                                  : prev.customerTrustScore,
+                            }
+                          : prev
+                      );
+                      if (!wasAlreadyApproved && scannedPass.customerPhone) {
+                        callBackendApi('/api/auth', {
+                          method: 'POST',
+                          body: {
+                            action: 'adjust-trust',
+                            phone: scannedPass.customerPhone,
+                            trustDelta: 1,
+                          },
+                        });
                       }
-                    : prev
-                );
-                if (!wasAlreadyApproved && scannedPass.customerPhone) {
-                  callBackendApi('/api/auth', {
-                    method: 'POST',
-                    body: {
-                      action: 'adjust-trust',
-                      phone: scannedPass.customerPhone,
-                      trustDelta: 1,
-                    },
-                  });
-                }
-                await markOrderExitVerified(
-                  scannedPass.orderId,
-                  userProfile?.employeeId
-                );
-              }}
-            >
-              <Text style={styles.primaryButtonLabel}>
-                {scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL'
-                  ? 'Cleared · Physical counter bill'
-                  : gateApproved
-                  ? 'Approved · Gate open'
-                  : 'Approve exit pass'}
-              </Text>
-            </TouchableOpacity>
+                      await markOrderExitVerified(
+                        scannedPass.orderId,
+                        userProfile?.employeeId
+                      );
+                    }}
+                  >
+                    <Text style={styles.primaryButtonLabel}>
+                      {isPaymentUnconfirmed
+                        ? `Blocked · Payment ${scannedPass.paymentStatus}`
+                        : scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL'
+                        ? 'Cleared · Physical counter bill'
+                        : gateApproved
+                        ? 'Approved · Gate open'
+                        : 'Approve exit pass'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              );
+            })()}
 
             <TouchableOpacity
               style={styles.secondaryLink}
