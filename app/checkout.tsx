@@ -10,6 +10,8 @@ import {
   Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
+import * as ExpoLinking from 'expo-linking';
 import QRCode from 'react-native-qrcode-svg';
 import {
   Smartphone,
@@ -29,6 +31,11 @@ import {
   computeGstBreakdown,
   shareOrPrintGstInvoice,
 } from '../utils/gstInvoice';
+import {
+  callRazorpayApi,
+  buildRazorpayCheckoutPageUrl,
+} from '../utils/apiClient';
+import { openRazorpayCheckoutModal } from '../utils/razorpayCheckout';
 import {
   CATALOG_BY_BARCODE,
   calculateOfflinePromoDiscount,
@@ -67,6 +74,7 @@ export default function CheckoutScreen() {
     addItemByBarcode,
     getCombinedCartItems,
     generateExitPass,
+    recordVerifiedExitPass,
     clearCart,
   } = useCartStore();
 
@@ -75,9 +83,18 @@ export default function CheckoutScreen() {
 
   const [exitPass, setExitPass] = useState<ExitPassPayload | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<
-    'Google Pay' | 'PhonePe' | 'Paytm' | 'Store Wallet' | 'Saved Card'
-  >('Google Pay');
+    'Razorpay' | 'Google Pay' | 'PhonePe' | 'Paytm' | 'Store Wallet' | 'Saved Card'
+  >('Razorpay');
   const [walletError, setWalletError] = useState<string | null>(null);
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [pendingRazorpayOrder, setPendingRazorpayOrder] = useState<{
+    order_id: string;
+    amount: number;
+    currency: string;
+    key_id: string;
+    internal_order_id: string;
+    cartSignature: string;
+  } | null>(null);
   const [invoiceFeedback, setInvoiceFeedback] = useState(false);
 
   const combinedItems = getCombinedCartItems();
@@ -174,6 +191,193 @@ export default function CheckoutScreen() {
     if (paymentMethod === 'Saved Card') {
       const generated = generateExitPass('Card Tap/DIP');
       setExitPass(generated);
+      return;
+    }
+
+    if (paymentMethod === 'Razorpay') {
+      setIsProcessingPayment(true);
+      try {
+        const currentCartSignature = `${totalPrice}:${combinedItems
+          .map((i) => `${i.barcode}x${i.quantity}`)
+          .join(',')}`;
+
+        let orderData =
+          pendingRazorpayOrder &&
+          pendingRazorpayOrder.cartSignature === currentCartSignature
+            ? pendingRazorpayOrder
+            : null;
+
+        if (!orderData) {
+          const latestState = useCartStore.getState();
+          const createRes = await callRazorpayApi<{
+            ok: boolean;
+            order_id: string;
+            amount: number;
+            currency: string;
+            key_id: string;
+            internal_order_id: string;
+          }>('/api/create-order', {
+            method: 'POST',
+            body: {
+              storeName: latestState.activeStore,
+              paymentMethod: 'Razorpay Checkout',
+              customerName: latestState.userProfile?.name || 'Verified Shopper',
+              customerPhone: latestState.userProfile?.phone || '9820411290',
+              cart1Items: latestState.items,
+              cart2Items: latestState.familySecondaryItems,
+              isFamilyOrder: Boolean(
+                latestState.familySession?.isActive &&
+                  latestState.familySecondaryItems.length > 0
+              ),
+              familySessionCode: latestState.familySession?.sessionId,
+              securityFlags: latestState.securityFlags,
+              swappedUnpaidBarcodesInBasket:
+                latestState.swappedUnpaidBarcodesInBasket,
+              currency: 'INR',
+            },
+          });
+
+          if (!createRes.ok || !createRes.data?.order_id) {
+            setWalletError(
+              createRes.error || 'Could not initiate payment. Please try again.'
+            );
+            setIsProcessingPayment(false);
+            return;
+          }
+
+          orderData = {
+            order_id: createRes.data.order_id,
+            amount: createRes.data.amount,
+            currency: createRes.data.currency,
+            key_id: createRes.data.key_id,
+            internal_order_id: createRes.data.internal_order_id,
+            cartSignature: currentCartSignature,
+          };
+          setPendingRazorpayOrder(orderData);
+        }
+
+        const verifyAndComplete = async (rzpResponse: {
+          razorpay_payment_id: string;
+          razorpay_order_id: string;
+          razorpay_signature: string;
+        }) => {
+          const verifyRes = await callRazorpayApi<{
+            ok: boolean;
+            verified: boolean;
+            exitPass?: ExitPassPayload;
+          }>('/api/verify-payment', {
+            method: 'POST',
+            body: {
+              razorpay_payment_id: rzpResponse.razorpay_payment_id,
+              razorpay_order_id: rzpResponse.razorpay_order_id,
+              razorpay_signature: rzpResponse.razorpay_signature,
+            },
+          });
+
+          setIsProcessingPayment(false);
+          if (
+            !verifyRes.ok ||
+            !verifyRes.data?.verified ||
+            !verifyRes.data?.exitPass
+          ) {
+            setWalletError(
+              verifyRes.error ||
+                'Payment verification failed. Please contact support if amount was debited.'
+            );
+            return;
+          }
+
+          setPendingRazorpayOrder(null);
+          recordVerifiedExitPass(verifyRes.data.exitPass);
+          setExitPass(verifyRes.data.exitPass);
+        };
+
+        if (Platform.OS !== 'web') {
+          const redirectUri = ExpoLinking.createURL('/checkout');
+          const checkoutPageUrl = buildRazorpayCheckoutPageUrl({
+            keyId: orderData.key_id,
+            orderId: orderData.order_id,
+            amount: orderData.amount,
+            currency: orderData.currency,
+            name: MERCHANT_NAME,
+            description: `ExpressCart ${activeStore}`,
+            prefillName: userProfile?.name || 'ExpressCart Shopper',
+            prefillContact: userProfile?.phone || '',
+            internalOrderId: orderData.internal_order_id,
+            redirectUri,
+          });
+
+          const authResult = await WebBrowser.openAuthSessionAsync(
+            checkoutPageUrl,
+            redirectUri
+          );
+
+          if (authResult.type !== 'success' || !authResult.url) {
+            setIsProcessingPayment(false);
+            return;
+          }
+
+          const parsed = ExpoLinking.parse(authResult.url);
+          const qp = (parsed.queryParams || {}) as Record<string, string>;
+          if (
+            qp.status === 'success' &&
+            qp.razorpay_payment_id &&
+            qp.razorpay_order_id &&
+            qp.razorpay_signature
+          ) {
+            await verifyAndComplete({
+              razorpay_payment_id: qp.razorpay_payment_id,
+              razorpay_order_id: qp.razorpay_order_id,
+              razorpay_signature: qp.razorpay_signature,
+            });
+            return;
+          }
+
+          setIsProcessingPayment(false);
+          if (qp.status === 'failed') {
+            setWalletError(
+              qp.error || 'Payment failed. You can retry with the same order.'
+            );
+          }
+          return;
+        }
+
+        await openRazorpayCheckoutModal({
+          key: orderData.key_id,
+          order_id: orderData.order_id,
+          amount: orderData.amount,
+          currency: orderData.currency,
+          name: MERCHANT_NAME,
+          description: `ExpressCart ${activeStore}`,
+          prefill: {
+            name: userProfile?.name || 'ExpressCart Shopper',
+            email: '',
+            contact: userProfile?.phone || '',
+          },
+          notes: {
+            order_id: orderData.internal_order_id,
+          },
+          theme: {
+            color: '#042F2E',
+          },
+          handler: verifyAndComplete,
+          ondismiss: () => {
+            setIsProcessingPayment(false);
+          },
+          onPaymentFailed: (failedResponse) => {
+            setIsProcessingPayment(false);
+            setWalletError(
+              failedResponse?.error?.description ||
+                'Payment failed. You can retry with the same order.'
+            );
+          },
+        });
+      } catch (err: any) {
+        setIsProcessingPayment(false);
+        setWalletError(
+          err?.message || 'Unable to open Razorpay Checkout. Please try again.'
+        );
+      }
       return;
     }
 
@@ -461,6 +665,12 @@ export default function CheckoutScreen() {
             {(
               [
                 {
+                  id: 'Razorpay',
+                  label: 'Razorpay Checkout',
+                  sub: 'UPI, Cards, NetBanking & Wallets',
+                  icon: CreditCard,
+                },
+                {
                   id: 'Google Pay',
                   label: 'Google Pay',
                   sub: 'UPI instant pay',
@@ -559,13 +769,16 @@ export default function CheckoutScreen() {
 
       {/* Single Primary Action */}
       <TouchableOpacity
-        style={styles.primaryButton}
+        style={[styles.primaryButton, isProcessingPayment && { opacity: 0.7 }]}
         onPress={handlePayNow}
+        disabled={isProcessingPayment}
         activeOpacity={0.88}
       >
         <Text style={styles.primaryButtonLabel}>
           {isForcedCounterCheckout
             ? 'Generate counter handoff QR'
+            : isProcessingPayment
+            ? 'Opening Razorpay Checkout...'
             : `Pay ₹${totalPrice} with ${paymentMethod}`}
         </Text>
       </TouchableOpacity>

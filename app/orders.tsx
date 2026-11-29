@@ -12,6 +12,7 @@ import { useRouter } from 'expo-router';
 import QRCode from 'react-native-qrcode-svg';
 import { ChevronDown, ChevronUp, ShoppingBag, Printer } from 'lucide-react-native';
 import { useCartStore, ExitPassPayload } from '../store/useCartStore';
+import { callRazorpayApi } from '../utils/apiClient';
 import {
   computeGstBreakdown,
   shareOrPrintGstInvoice,
@@ -40,6 +41,7 @@ export default function OrdersScreen() {
     addItemByBarcode,
     getCombinedCartItems,
     generateExitPass,
+    recordVerifiedExitPass,
     fetchOrderHistory,
   } = useCartStore();
 
@@ -51,6 +53,7 @@ export default function OrdersScreen() {
   );
   const [refreshing, setRefreshing] = useState(false);
   const [sharedOrderId, setSharedOrderId] = useState<string | null>(null);
+  const [checkingOrderId, setCheckingOrderId] = useState<string | null>(null);
 
   useEffect(() => {
     fetchOrderHistory();
@@ -151,7 +154,13 @@ export default function OrdersScreen() {
               !order.exitVerified &&
               (Boolean(order.requiresCounterCheckout) ||
                 order.counterStatus === 'SENT_TO_COUNTER');
-            const statusLabel = isClearedViaPhysicalBill
+            const isPaymentPending = order.paymentStatus === 'PENDING';
+            const isPaymentFailed = order.paymentStatus === 'FAILED';
+            const statusLabel = isPaymentFailed
+              ? 'Payment failed'
+              : isPaymentPending
+              ? 'Payment pending'
+              : isClearedViaPhysicalBill
               ? 'Cleared · Counter bill'
               : order.exitVerified
               ? 'Verified'
@@ -222,7 +231,11 @@ export default function OrdersScreen() {
                         />
                       </View>
                       <Text style={styles.qrHintText}>
-                        {isClearedViaPhysicalBill
+                        {isPaymentFailed
+                          ? 'Payment failed — retry checkout before exiting'
+                          : isPaymentPending
+                          ? 'Payment confirmation pending — refresh status below'
+                          : isClearedViaPhysicalBill
                           ? `Cleared via physical counter bill${
                               order.physicalBillRef
                                 ? ` (${order.physicalBillRef})`
@@ -234,6 +247,58 @@ export default function OrdersScreen() {
                           ? 'Show this handoff QR at the billing counter to pay and get a physical bill'
                           : 'Show this QR code at the exit gate'}
                       </Text>
+
+                      {isPaymentPending && order.razorpayOrderId && (
+                        <TouchableOpacity
+                          style={[
+                            styles.primaryButton,
+                            {
+                              marginTop: SPACING.sm,
+                              height: 40,
+                              paddingHorizontal: SPACING.md,
+                            },
+                          ]}
+                          disabled={checkingOrderId === order.orderId}
+                          onPress={async () => {
+                            if (!order.razorpayOrderId) return;
+                            setCheckingOrderId(order.orderId);
+                            const res = await callRazorpayApi<{
+                              ok: boolean;
+                              exitPass?: ExitPassPayload;
+                            }>(`/api/order-status/${order.razorpayOrderId}`, {
+                              method: 'GET',
+                            });
+                            setCheckingOrderId(null);
+                            if (res.ok && res.data?.exitPass) {
+                              recordVerifiedExitPass(res.data.exitPass);
+                            } else {
+                              await fetchOrderHistory();
+                            }
+                          }}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={styles.primaryButtonLabel}>
+                            {checkingOrderId === order.orderId
+                              ? 'Checking status...'
+                              : 'Refresh payment status'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+
+                      {Array.isArray(order.paymentEvents) &&
+                        order.paymentEvents.length > 0 && (
+                          <View style={{ marginTop: SPACING.sm, width: '100%' }}>
+                            {order.paymentEvents.map((ev, evIdx) => (
+                              <Text
+                                key={`${ev.event}-${evIdx}`}
+                                style={[styles.gstMetaText, { textAlign: 'center' }]}
+                              >
+                                {ev.event} · {ev.status}
+                                {ev.description ? ` (${ev.description})` : ''}
+                              </Text>
+                            ))}
+                          </View>
+                        )}
                     </View>
 
                     <View style={styles.divider} />

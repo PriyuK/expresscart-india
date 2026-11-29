@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { URL } from 'node:url';
+import Razorpay from 'razorpay';
 
 const PORT = process.env.PORT || 4000;
 const HMAC_SECRET =
@@ -165,6 +166,105 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function readEnvFileValue(key) {
+  const candidates = [
+    path.join(process.cwd(), '.env.local'),
+    path.join(process.cwd(), '.env'),
+    path.join(process.cwd(), 'backend', '.env.local'),
+    path.join(process.cwd(), 'backend', '.env'),
+  ];
+  for (const envPath of candidates) {
+    try {
+      if (!fs.existsSync(envPath)) continue;
+      const raw = fs.readFileSync(envPath, 'utf-8');
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eqIdx = trimmed.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const k = trimmed.slice(0, eqIdx).trim();
+        if (k !== key) continue;
+        let val = trimmed.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (val) return val;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function getRazorpayCredentials() {
+  const keyId = String(
+    process.env.RAZORPAY_KEY_ID || readEnvFileValue('RAZORPAY_KEY_ID') || ''
+  ).trim();
+  const keySecret = String(
+    process.env.RAZORPAY_KEY_SECRET || readEnvFileValue('RAZORPAY_KEY_SECRET') || ''
+  ).trim();
+  const missing = [];
+  if (!keyId) missing.push('RAZORPAY_KEY_ID');
+  if (!keySecret) missing.push('RAZORPAY_KEY_SECRET');
+  if (missing.length > 0) {
+    console.error(
+      `[Razorpay] Configuration error: missing environment variable(s): ${missing.join(', ')}`
+    );
+    const err = new Error(`payment provider misconfigured: missing ${missing.join(', ')}`);
+    err.isConfigError = true;
+    throw err;
+  }
+  return { keyId, keySecret };
+}
+
+async function withRazorpayRetry(operation, maxRetries = 2) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await operation();
+    } catch (err) {
+      const status = typeof err?.statusCode === 'number' ? err.statusCode : err?.status;
+      const code = String(err?.code || '').toUpperCase();
+      const retryable =
+        (status !== undefined && status >= 500) ||
+        ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code);
+      if (attempt >= maxRetries || !retryable) {
+        throw err;
+      }
+      const delayMs = 250 * Math.pow(2, attempt);
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+function mapRazorpayError(err) {
+  if (err?.isConfigError) {
+    return { status: 500, message: 'payment provider misconfigured' };
+  }
+  const status = typeof err?.statusCode === 'number' ? err.statusCode : err?.status;
+  const errorCode = err?.error?.code || err?.code || 'RAZORPAY_ERROR';
+  const description =
+    err?.error?.description || err?.description || err?.message || 'Payment provider error';
+  if (status === 401) {
+    console.error(
+      `[Razorpay] 401 Unauthorized (${errorCode}): verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET`
+    );
+    return { status: 500, message: 'payment provider misconfigured' };
+  }
+  if (status === 400) {
+    console.warn(`[Razorpay] 400 ${errorCode}: ${description}`);
+    return { status: 400, message: description };
+  }
+  if (status !== undefined && status >= 400 && status < 500) {
+    return { status, message: description };
+  }
+  console.error(`[Razorpay] Upstream error (${errorCode}): ${description}`);
+  return { status: 503, message: 'Payment provider temporarily unavailable' };
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === 'OPTIONS') {
     return sendJson(res, 200, { ok: true });
@@ -178,7 +278,7 @@ const server = http.createServer((req, res) => {
     bodyRaw += chunk;
   });
 
-  req.on('end', () => {
+  req.on('end', async () => {
     let body = {};
     try {
       if (bodyRaw) body = JSON.parse(bodyRaw);
@@ -623,6 +723,397 @@ const server = http.createServer((req, res) => {
         return sendJson(res, 200, { ok: true, exitPass });
       }
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/create-order' && req.method === 'POST') {
+      const currency = String(body.currency || 'INR').trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(currency)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Invalid currency: must be a 3-letter ISO 4217 code',
+        });
+      }
+      const cart1 = Array.isArray(body.cart1Items) ? body.cart1Items : [];
+      const cart2 = Array.isArray(body.cart2Items) ? body.cart2Items : [];
+      const all = [...cart1, ...cart2].filter(
+        (i) => i && i.barcode && Number(i.quantity) > 0
+      );
+      if (all.length === 0) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Cart is empty: add at least one item before creating an order',
+        });
+      }
+
+      const totalPrice = all.reduce(
+        (s, i) => s + (Number(i.storePrice) || 0) * (Number(i.quantity) || 1),
+        0
+      );
+      const amountSubunits = Math.round(totalPrice * 100);
+      if (!Number.isInteger(amountSubunits) || amountSubunits < 100) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Invalid order amount: must be at least 100 subunits',
+        });
+      }
+
+      let creds;
+      try {
+        creds = getRazorpayCredentials();
+      } catch (err) {
+        const mapped = mapRazorpayError(err);
+        return sendJson(res, mapped.status, { ok: false, error: mapped.message });
+      }
+
+      const client = new Razorpay({
+        key_id: creds.keyId,
+        key_secret: creds.keySecret,
+      });
+      const internalOrderId = `EXP-IN-${Math.floor(100000 + Math.random() * 900000)}`;
+
+      let rzpOrder;
+      try {
+        rzpOrder = await withRazorpayRetry(() =>
+          client.orders.create({
+            amount: amountSubunits,
+            currency,
+            receipt: internalOrderId.slice(0, 40),
+            notes: { order_id: internalOrderId },
+          })
+        );
+      } catch (err) {
+        const mapped = mapRazorpayError(err);
+        return sendJson(res, mapped.status, { ok: false, error: mapped.message });
+      }
+
+      if (!rzpOrder || typeof rzpOrder.id !== 'string' || !rzpOrder.id) {
+        console.error('[Razorpay] Response contract mismatch: missing order id');
+        return sendJson(res, 502, {
+          ok: false,
+          error: 'Invalid response from payment provider',
+        });
+      }
+
+      const customerPhone = String(body.customerPhone || '9820411290')
+        .replace(/\D/g, '')
+        .slice(-10);
+      const existingUser = db.usersByPhone[customerPhone];
+      const totalItemCount = all.reduce((s, i) => s + (Number(i.quantity) || 1), 0);
+      const totalMrp = all.reduce(
+        (s, i) => s + (Number(i.mrp) || Number(i.storePrice) || 0) * (Number(i.quantity) || 1),
+        0
+      );
+      const cartWeightGrams = all.reduce(
+        (s, i) => s + (Number(i.weightGrams) || 0) * (Number(i.quantity) || 1),
+        0
+      );
+      const storeName = body.storeName || PILOT_STORE_BRANCHES[0].name;
+      const exitPass = {
+        type: 'EXPRESSCART_EXIT_PASS',
+        orderId: internalOrderId,
+        storeName,
+        timestamp: new Date().toISOString(),
+        upiRef: rzpOrder.id,
+        paymentMethod: body.paymentMethod || 'Razorpay Checkout',
+        customerName: existingUser?.name || body.customerName || 'Verified Shopper',
+        customerPhone,
+        customerTrustScore: existingUser?.trustScore ?? 95,
+        signature: signExitPass({
+          orderId: internalOrderId,
+          storeName,
+          totalPrice,
+          totalItemCount,
+          cartWeightGrams,
+          customerPhone,
+        }),
+        totalPrice,
+        totalMrp,
+        totalSavings: totalMrp - totalPrice,
+        totalItemCount,
+        cartWeightGrams,
+        isFamilyOrder: Boolean(body.isFamilyOrder),
+        auditItems: all.slice(0, 3),
+        allPaidItems: all,
+        securityFlags: Array.isArray(body.securityFlags) ? body.securityFlags : [],
+        actualPhysicalItemsInCart: all.map((i) => i.barcode),
+        exitVerified: false,
+        requiresCounterCheckout: false,
+        verificationMode: 'QR_GATE_SCAN',
+        counterStatus: 'NONE',
+        razorpayOrderId: rzpOrder.id,
+        paymentStatus: 'PENDING',
+        paymentEvents: [
+          {
+            event: 'order.created',
+            status: 'PENDING',
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      };
+      db.ordersById[internalOrderId] = exitPass;
+      saveDb(db);
+
+      return sendJson(res, 200, {
+        ok: true,
+        order_id: rzpOrder.id,
+        amount: rzpOrder.amount,
+        currency: rzpOrder.currency,
+        key_id: creds.keyId,
+        internal_order_id: internalOrderId,
+      });
+    }
+
+    if (pathname === '/api/verify-payment' && req.method === 'POST') {
+      let creds;
+      try {
+        creds = getRazorpayCredentials();
+      } catch (err) {
+        const mapped = mapRazorpayError(err);
+        return sendJson(res, mapped.status, { ok: false, error: mapped.message });
+      }
+
+      const razorpayPaymentId = String(body.razorpay_payment_id || '').trim();
+      const razorpayOrderId = String(body.razorpay_order_id || '').trim();
+      const razorpaySignature = String(body.razorpay_signature || '').trim();
+      if (!razorpayPaymentId || !razorpayOrderId || !razorpaySignature) {
+        return sendJson(res, 400, {
+          ok: false,
+          error:
+            'Missing required fields: razorpay_payment_id, razorpay_order_id, razorpay_signature',
+        });
+      }
+
+      const expectedHex = crypto
+        .createHmac('sha256', creds.keySecret)
+        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
+      const receivedBuf = Buffer.from(razorpaySignature, 'utf8');
+      const expectedBuf = Buffer.from(expectedHex, 'utf8');
+      const valid =
+        receivedBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(receivedBuf, expectedBuf);
+
+      if (!valid) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid payment signature' });
+      }
+
+      const existing = Object.values(db.ordersById).find(
+        (o) => o.razorpayOrderId === razorpayOrderId
+      );
+      if (!existing) {
+        return sendJson(res, 404, {
+          ok: false,
+          error: 'Order not found for Razorpay order ID',
+        });
+      }
+      if (existing.paymentStatus === 'PAID') {
+        return sendJson(res, 200, {
+          ok: true,
+          verified: true,
+          alreadyPaid: true,
+          exitPass: existing,
+        });
+      }
+      existing.paymentStatus = 'PAID';
+      existing.razorpayPaymentId = razorpayPaymentId;
+      existing.upiRef = razorpayPaymentId;
+      existing.paymentEvents = [
+        ...(Array.isArray(existing.paymentEvents) ? existing.paymentEvents : []),
+        {
+          event: 'payment.verified',
+          status: 'PAID',
+          paymentId: razorpayPaymentId,
+          timestamp: new Date().toISOString(),
+        },
+      ];
+      saveDb(db);
+      return sendJson(res, 200, {
+        ok: true,
+        verified: true,
+        exitPass: existing,
+      });
+    }
+
+    if (pathname.startsWith('/api/order-status/') && req.method === 'GET') {
+      const orderId = decodeURIComponent(
+        pathname.slice('/api/order-status/'.length)
+      ).trim();
+      if (!orderId) {
+        return sendJson(res, 400, { ok: false, error: 'Missing order_id parameter' });
+      }
+      let creds;
+      try {
+        creds = getRazorpayCredentials();
+      } catch (err) {
+        const mapped = mapRazorpayError(err);
+        return sendJson(res, mapped.status, { ok: false, error: mapped.message });
+      }
+      const client = new Razorpay({
+        key_id: creds.keyId,
+        key_secret: creds.keySecret,
+      });
+      try {
+        const payments = await withRazorpayRetry(() =>
+          client.orders.fetchPayments(orderId)
+        );
+        const items = payments?.items || [];
+        const captured = items.find((p) => p?.status === 'captured');
+        const existing = Object.values(db.ordersById).find(
+          (o) => o.razorpayOrderId === orderId
+        );
+        if (captured && existing && existing.paymentStatus !== 'PAID') {
+          existing.paymentStatus = 'PAID';
+          existing.razorpayPaymentId = String(captured.id || '');
+          existing.upiRef = String(captured.id || existing.upiRef);
+          existing.paymentEvents = [
+            ...(Array.isArray(existing.paymentEvents) ? existing.paymentEvents : []),
+            {
+              event: 'order.status_reconciled',
+              status: 'PAID',
+              paymentId: String(captured.id || ''),
+              eventId: `reconcile:${String(captured.id || orderId)}`,
+              timestamp: new Date().toISOString(),
+            },
+          ];
+          saveDb(db);
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          order_id: orderId,
+          payments: items,
+          exitPass: existing || undefined,
+        });
+      } catch (err) {
+        const mapped = mapRazorpayError(err);
+        return sendJson(res, mapped.status, { ok: false, error: mapped.message });
+      }
+    }
+
+    if (pathname === '/api/razorpay-webhook' && req.method === 'POST') {
+      const webhookSecret = String(
+        process.env.RAZORPAY_WEBHOOK_SECRET ||
+          readEnvFileValue('RAZORPAY_WEBHOOK_SECRET') ||
+          ''
+      ).trim();
+      if (!webhookSecret) {
+        console.error(
+          '[Razorpay] Configuration error: missing environment variable(s): RAZORPAY_WEBHOOK_SECRET'
+        );
+        return sendJson(res, 500, { ok: false, error: 'payment provider misconfigured' });
+      }
+      const sig = String(req.headers['x-razorpay-signature'] || '').trim();
+      if (!sig) {
+        return sendJson(res, 400, { ok: false, error: 'Missing webhook signature' });
+      }
+      const expectedHex = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(bodyRaw)
+        .digest('hex');
+      const receivedBuf = Buffer.from(sig, 'utf8');
+      const expectedBuf = Buffer.from(expectedHex, 'utf8');
+      if (
+        receivedBuf.length !== expectedBuf.length ||
+        !crypto.timingSafeEqual(receivedBuf, expectedBuf)
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid webhook signature' });
+      }
+
+      const eventName = String(body?.event || '').trim();
+      const paymentEntity = body?.payload?.payment?.entity;
+      const razorpayOrderId = String(paymentEntity?.order_id || '').trim();
+      const razorpayPaymentId = String(paymentEntity?.id || '').trim();
+      const headerEventId = String(req.headers['x-razorpay-event-id'] || '').trim();
+      const eventId =
+        headerEventId ||
+        (eventName && razorpayPaymentId ? `${eventName}:${razorpayPaymentId}` : undefined);
+
+      const existing = razorpayOrderId
+        ? Object.values(db.ordersById).find((o) => o.razorpayOrderId === razorpayOrderId)
+        : null;
+      if (!existing) {
+        return sendJson(res, 200, { ok: true, ignored: true, event: eventName });
+      }
+      const events = Array.isArray(existing.paymentEvents) ? existing.paymentEvents : [];
+      if (eventId && events.some((e) => e.eventId === eventId)) {
+        return sendJson(res, 200, { ok: true, duplicate: true });
+      }
+
+      if (eventName === 'payment.captured') {
+        existing.paymentStatus = 'PAID';
+        if (razorpayPaymentId) {
+          existing.razorpayPaymentId = razorpayPaymentId;
+          existing.upiRef = razorpayPaymentId;
+        }
+        existing.paymentEvents = [
+          ...events,
+          {
+            event: 'payment.captured',
+            status: 'PAID',
+            paymentId: razorpayPaymentId || undefined,
+            eventId,
+            timestamp: new Date().toISOString(),
+          },
+        ];
+        saveDb(db);
+        return sendJson(res, 200, { ok: true, event: eventName, updated: true });
+      }
+
+      if (eventName === 'payment.failed') {
+        if (existing.paymentStatus !== 'PAID') {
+          existing.paymentStatus = 'FAILED';
+        }
+        if (razorpayPaymentId) existing.razorpayPaymentId = razorpayPaymentId;
+        existing.paymentEvents = [
+          ...events,
+          {
+            event: 'payment.failed',
+            status: 'FAILED',
+            paymentId: razorpayPaymentId || undefined,
+            eventId,
+            description: String(
+              paymentEntity?.error_description ||
+                paymentEntity?.error_reason ||
+                'Payment failed'
+            ),
+            timestamp: new Date().toISOString(),
+          },
+        ];
+        saveDb(db);
+        return sendJson(res, 200, { ok: true, event: eventName, updated: true });
+      }
+
+      return sendJson(res, 200, { ok: true, ignored: true, event: eventName });
+    }
+
+    if (pathname === '/api/checkout-page' && req.method === 'GET') {
+      const q = parsedUrl.searchParams;
+      const keyId = String(q.get('key_id') || '').trim();
+      const orderId = String(q.get('order_id') || '').trim();
+      const amount = Number(q.get('amount')) || 0;
+      const currency = String(q.get('currency') || 'INR').trim();
+      const redirectUri = String(q.get('redirect_uri') || '').trim();
+      if (!keyId || !orderId || amount < 100 || !redirectUri) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        return res.end('Missing required checkout parameters');
+      }
+      const safeConfig = JSON.stringify({
+        key: keyId,
+        order_id: orderId,
+        amount,
+        currency,
+        name: q.get('name') || 'ExpressCart India Retail',
+        description: q.get('description') || 'ExpressCart Store Checkout',
+        prefill: {
+          name: q.get('prefill_name') || 'ExpressCart Shopper',
+          contact: q.get('prefill_contact') || '',
+        },
+        notes: { order_id: q.get('internal_order_id') || '' },
+        theme: { color: '#042F2E' },
+      });
+      const safeRedirect = JSON.stringify(redirectUri);
+      const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Razorpay Checkout</title><style>body{margin:0;font-family:sans-serif;background:#042F2E;color:#fff;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center;padding:24px}</style><script src="https://checkout.razorpay.com/v1/checkout.js"></script></head><body><div><h3>Opening Razorpay Checkout…</h3><p>Complete your payment securely.</p></div><script>(function(){var redirectBase=${safeRedirect};var options=${safeConfig};function redirectWith(p){var sep=redirectBase.indexOf('?')===-1?'?':'&';var qs=Object.keys(p).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(p[k]||'');}).join('&');window.location.href=redirectBase+sep+qs;}options.handler=function(r){redirectWith({status:'success',razorpay_payment_id:r.razorpay_payment_id,razorpay_order_id:r.razorpay_order_id,razorpay_signature:r.razorpay_signature});};options.modal={ondismiss:function(){redirectWith({status:'cancelled'});}};if(typeof window.Razorpay!=='function'){redirectWith({status:'failed',error:'Failed to load Razorpay Checkout'});return;}var rzp=new window.Razorpay(options);rzp.on('payment.failed',function(r){redirectWith({status:'failed',error:(r&&r.error&&r.error.description)||'Payment failed'});});rzp.open();})();</script></body></html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(html);
     }
 
     return sendJson(res, 404, { ok: false, error: 'Route not found' });

@@ -93,3 +93,95 @@ export async function callBackendApi<T = any>(
 
   return null;
 }
+
+export interface ApiResult<T = any> {
+  ok: boolean;
+  status: number;
+  data?: T;
+  error?: string;
+}
+
+export function buildRazorpayCheckoutPageUrl(params: {
+  keyId: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  prefillName: string;
+  prefillContact: string;
+  internalOrderId: string;
+  redirectUri: string;
+}): string {
+  const origin = getApiBaseOrigins()[0] || 'http://localhost:4000';
+  const query = new URLSearchParams({
+    key_id: params.keyId,
+    order_id: params.orderId,
+    amount: String(params.amount),
+    currency: params.currency,
+    name: params.name,
+    description: params.description,
+    prefill_name: params.prefillName,
+    prefill_contact: params.prefillContact,
+    internal_order_id: params.internalOrderId,
+    redirect_uri: params.redirectUri,
+  });
+  return `${origin}/api/checkout-page?${query.toString()}`;
+}
+
+export async function callRazorpayApi<T = any>(
+  endpoint: '/api/create-order' | '/api/verify-payment' | `/api/order-status/${string}`,
+  options?: {
+    method?: 'GET' | 'POST';
+    body?: Record<string, any>;
+  }
+): Promise<ApiResult<T>> {
+  const method = options?.method || (options?.body ? 'POST' : 'GET');
+  const origins = getApiBaseOrigins();
+
+  for (const origin of origins) {
+    const isLocalOrigin =
+      origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1');
+    const timeoutMs = isLocalOrigin ? 5000 : 12000;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(`${origin}${endpoint}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: options?.body ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        continue;
+      }
+
+      const json = await res.json();
+      if (res.ok) {
+        return { ok: true, status: res.status, data: json as T };
+      }
+
+      return {
+        ok: false,
+        status: res.status,
+        error: json?.error || `Request failed (${res.status})`,
+      };
+    } catch {
+      // Try next origin
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  return {
+    ok: false,
+    status: 0,
+    error: 'Unable to reach payment server. Please check your connection and try again.',
+  };
+}

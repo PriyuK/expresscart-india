@@ -85,6 +85,19 @@ export interface BackendExitPass {
     | 'COUNTER_HANDOFF_PAID'
     | 'COUNTER_ADDON_PAID'
     | 'COUNTER_FULL_REBILL_REFUND';
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  paymentStatus?: 'PENDING' | 'PAID' | 'FAILED';
+  paymentEvents?: PaymentEventEntry[];
+}
+
+export interface PaymentEventEntry {
+  event: string;
+  status: string;
+  paymentId?: string;
+  eventId?: string;
+  description?: string;
+  timestamp: string;
 }
 
 let _pgInitialized = false;
@@ -245,6 +258,10 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             counter_status TEXT,
             physical_bill_ref TEXT,
             counter_resolution_type TEXT,
+            razorpay_order_id TEXT,
+            razorpay_payment_id TEXT,
+            payment_status TEXT NOT NULL DEFAULT 'PAID',
+            payment_events JSONB NOT NULL DEFAULT '[]'::jsonb,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           )
         `,
@@ -262,6 +279,10 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS counter_status TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS physical_bill_ref TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS counter_resolution_type TEXT`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_order_id TEXT`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_payment_id TEXT`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'PAID'`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_events JSONB NOT NULL DEFAULT '[]'::jsonb`,
       ]);
 
       // Seed default accounts and check store/product counts in parallel
@@ -680,7 +701,8 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         total_item_count, cart_weight_grams, is_family_order, family_session_code,
         cart1_item_count, cart1_weight_grams, cart2_item_count, cart2_weight_grams,
         audit_items, all_paid_items, security_flags, actual_physical_items, exit_verified,
-        requires_counter_checkout, verification_mode, counter_status, physical_bill_ref, counter_resolution_type
+        requires_counter_checkout, verification_mode, counter_status, physical_bill_ref, counter_resolution_type,
+        razorpay_order_id, razorpay_payment_id, payment_status, payment_events
       ) VALUES (
         ${pass.orderId},
         ${pass.storeName},
@@ -711,7 +733,11 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         ${pass.verificationMode || 'QR_GATE_SCAN'},
         ${pass.counterStatus || 'NONE'},
         ${pass.physicalBillRef || null},
-        ${pass.counterResolutionType || null}
+        ${pass.counterResolutionType || null},
+        ${pass.razorpayOrderId || null},
+        ${pass.razorpayPaymentId || null},
+        ${pass.paymentStatus || 'PAID'},
+        ${JSON.stringify(pass.paymentEvents || [])}::jsonb
       )
       ON CONFLICT (order_id) DO UPDATE SET
         audit_items = EXCLUDED.audit_items,
@@ -723,7 +749,11 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         verification_mode = EXCLUDED.verification_mode,
         counter_status = EXCLUDED.counter_status,
         physical_bill_ref = EXCLUDED.physical_bill_ref,
-        counter_resolution_type = EXCLUDED.counter_resolution_type
+        counter_resolution_type = EXCLUDED.counter_resolution_type,
+        razorpay_order_id = COALESCE(EXCLUDED.razorpay_order_id, orders.razorpay_order_id),
+        razorpay_payment_id = COALESCE(EXCLUDED.razorpay_payment_id, orders.razorpay_payment_id),
+        payment_status = EXCLUDED.payment_status,
+        payment_events = EXCLUDED.payment_events
     `;
   }
   const local = loadLocalDb();
@@ -770,6 +800,10 @@ function mapRowToExitPass(r: any): BackendExitPass {
     counterStatus: r.counter_status || 'NONE',
     physicalBillRef: r.physical_bill_ref || undefined,
     counterResolutionType: r.counter_resolution_type || undefined,
+    razorpayOrderId: r.razorpay_order_id || undefined,
+    razorpayPaymentId: r.razorpay_payment_id || undefined,
+    paymentStatus: r.payment_status || 'PAID',
+    paymentEvents: Array.isArray(r.payment_events) ? r.payment_events : [],
   };
 }
 
@@ -784,6 +818,113 @@ export async function dbGetOrder(orderId: string): Promise<BackendExitPass | nul
   }
   const local = loadLocalDb();
   return local.ordersById[orderId] || null;
+}
+
+export async function dbGetOrderByRazorpayId(
+  razorpayOrderId: string
+): Promise<BackendExitPass | null> {
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows =
+      await sql`SELECT * FROM orders WHERE razorpay_order_id = ${razorpayOrderId} LIMIT 1`;
+    if (rows.length > 0) {
+      return mapRowToExitPass(rows[0]);
+    }
+  }
+  const local = loadLocalDb();
+  const match = Object.values(local.ordersById).find(
+    (o) => o.razorpayOrderId === razorpayOrderId
+  );
+  return match || null;
+}
+
+export async function dbMarkOrderPaidByRazorpayId(params: {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  eventEntry?: PaymentEventEntry;
+}): Promise<BackendExitPass | null> {
+  return dbRecordRazorpayPaymentEvent({
+    razorpayOrderId: params.razorpayOrderId,
+    razorpayPaymentId: params.razorpayPaymentId,
+    nextStatus: 'PAID',
+    eventEntry: params.eventEntry || {
+      event: 'payment.verified',
+      status: 'PAID',
+      paymentId: params.razorpayPaymentId,
+      timestamp: new Date().toISOString(),
+    },
+  });
+}
+
+export async function dbRecordRazorpayPaymentEvent(params: {
+  razorpayOrderId: string;
+  razorpayPaymentId?: string;
+  nextStatus?: 'PENDING' | 'PAID' | 'FAILED';
+  eventEntry: PaymentEventEntry;
+}): Promise<{ order: BackendExitPass; duplicate: boolean } extends never ? never : BackendExitPass | null> {
+  const existing = await dbGetOrderByRazorpayId(params.razorpayOrderId);
+  if (!existing) return null;
+
+  const currentEvents = Array.isArray(existing.paymentEvents)
+    ? existing.paymentEvents
+    : [];
+  const isDuplicate =
+    Boolean(params.eventEntry.eventId) &&
+    currentEvents.some((e) => e.eventId === params.eventEntry.eventId);
+
+  if (isDuplicate) {
+    return existing;
+  }
+
+  const nextEvents = [...currentEvents, params.eventEntry];
+  // Never downgrade an already PAID order back to PENDING or FAILED
+  const resolvedStatus =
+    existing.paymentStatus === 'PAID'
+      ? 'PAID'
+      : params.nextStatus || existing.paymentStatus || 'PENDING';
+  const resolvedPaymentId =
+    params.razorpayPaymentId || existing.razorpayPaymentId;
+  const resolvedUpiRef =
+    resolvedStatus === 'PAID' && resolvedPaymentId
+      ? resolvedPaymentId
+      : existing.upiRef;
+
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows = await sql`
+      UPDATE orders
+      SET
+        payment_status = ${resolvedStatus},
+        razorpay_payment_id = COALESCE(${resolvedPaymentId || null}, razorpay_payment_id),
+        upi_ref = ${resolvedUpiRef},
+        payment_events = ${JSON.stringify(nextEvents)}::jsonb
+      WHERE razorpay_order_id = ${params.razorpayOrderId}
+      RETURNING *
+    `;
+    if (rows.length > 0) {
+      const mapped = mapRowToExitPass(rows[0]);
+      const local = loadLocalDb();
+      local.ordersById[mapped.orderId] = mapped;
+      saveLocalDb(local);
+      return mapped;
+    }
+  }
+
+  const local = loadLocalDb();
+  const localExisting = Object.values(local.ordersById).find(
+    (o) => o.razorpayOrderId === params.razorpayOrderId
+  );
+  if (localExisting) {
+    localExisting.paymentStatus = resolvedStatus;
+    if (resolvedPaymentId) localExisting.razorpayPaymentId = resolvedPaymentId;
+    localExisting.upiRef = resolvedUpiRef;
+    localExisting.paymentEvents = nextEvents;
+    saveLocalDb(local);
+    return localExisting;
+  }
+  return null;
 }
 
 export async function dbMarkOrderVerified(
