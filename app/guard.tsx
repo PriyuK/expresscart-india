@@ -83,15 +83,15 @@ function getTrustTierMeta(trustScore?: number, flagsCount = 0) {
 
 const COUNTER_RESOLUTION_OPTIONS: {
   id:
-    | 'COUNTER_HANDOFF_PAID'
-    | 'COUNTER_ADDON_PAID'
-    | 'COUNTER_FULL_REBILL_REFUND';
+  | 'COUNTER_HANDOFF_PAID'
+  | 'COUNTER_ADDON_PAID'
+  | 'COUNTER_FULL_REBILL_REFUND';
   label: string;
 }[] = [
-  { id: 'COUNTER_HANDOFF_PAID', label: 'Counter handoff paid' },
-  { id: 'COUNTER_ADDON_PAID', label: 'Add-on paid at counter' },
-  { id: 'COUNTER_FULL_REBILL_REFUND', label: 'Full re-bill (refund app)' },
-];
+    { id: 'COUNTER_HANDOFF_PAID', label: 'Counter handoff paid' },
+    { id: 'COUNTER_ADDON_PAID', label: 'Add-on paid at counter' },
+    { id: 'COUNTER_FULL_REBILL_REFUND', label: 'Full re-bill (refund app)' },
+  ];
 
 function playGuardAlertTone(kind: 'clean' | 'high_risk') {
   if (Platform.OS !== 'web') {
@@ -99,7 +99,7 @@ function playGuardAlertTone(kind: 'clean' | 'high_risk') {
       kind === 'high_risk'
         ? Haptics.NotificationFeedbackType.Error
         : Haptics.NotificationFeedbackType.Success
-    ).catch(() => {});
+    ).catch(() => { });
     return;
   }
 
@@ -131,7 +131,7 @@ function playGuardAlertTone(kind: 'clean' | 'high_risk') {
       osc.start();
       osc.stop(ctx.currentTime + 0.14);
       setTimeout(() => {
-        ctx.close().catch(() => {});
+        ctx.close().catch(() => { });
       }, 220);
     } else {
       const now = ctx.currentTime;
@@ -153,7 +153,7 @@ function playGuardAlertTone(kind: 'clean' | 'high_risk') {
       playSegment(440, 0, 0.16);
       playSegment(310, 0.18, 0.18);
       setTimeout(() => {
-        ctx.close().catch(() => {});
+        ctx.close().catch(() => { });
       }, 450);
     }
   } catch {
@@ -443,12 +443,12 @@ export default function GuardAuditScreen() {
       setScannedPass((prev) =>
         prev
           ? {
-              ...prev,
-              customerTrustScore: Math.max(
-                0,
-                (prev.customerTrustScore ?? 95) - 15
-              ),
-            }
+            ...prev,
+            customerTrustScore: Math.max(
+              0,
+              (prev.customerTrustScore ?? 95) - 15
+            ),
+          }
           : prev
       );
       setReverseScanResult({
@@ -457,9 +457,8 @@ export default function GuardAuditScreen() {
         name: catItem?.name || `Item (${barcode})`,
         price: catItem?.storePrice || 0,
         weightGrams: catItem?.weightGrams || 0,
-        detail: `${
-          catItem?.name || barcode
-        } is in the cart but was not paid on ${scannedPass.orderId}.`,
+        detail: `${catItem?.name || barcode
+          } is in the cart but was not paid on ${scannedPass.orderId}.`,
       });
     }
 
@@ -763,15 +762,15 @@ export default function GuardAuditScreen() {
                           <View style={styles.discountTag}>
                             <Text style={styles.discountTagText}>
                               {order.exitVerified &&
-                              order.verificationMode ===
+                                order.verificationMode ===
                                 'PHYSICAL_COUNTER_BILL'
                                 ? 'Counter bill'
                                 : order.exitVerified
-                                ? 'Verified'
-                                : order.requiresCounterCheckout ||
-                                  order.counterStatus === 'SENT_TO_COUNTER'
-                                ? 'At counter'
-                                : 'Waiting'}
+                                  ? 'Verified'
+                                  : order.requiresCounterCheckout ||
+                                    order.counterStatus === 'SENT_TO_COUNTER'
+                                    ? 'At counter'
+                                    : 'Waiting'}
                             </Text>
                           </View>
                         </View>
@@ -806,14 +805,13 @@ export default function GuardAuditScreen() {
                       <View style={styles.discountTag}>
                         <Text style={styles.discountTagText}>
                           {scannedPass.verificationMode ===
-                          'PHYSICAL_COUNTER_BILL'
-                            ? `Counter bill · ${
-                                scannedPass.physicalBillRef || 'POS'
-                              }`
+                            'PHYSICAL_COUNTER_BILL'
+                            ? `Counter bill · ${scannedPass.physicalBillRef || 'POS'
+                            }`
                             : scannedPass.requiresCounterCheckout &&
                               !scannedPass.exitVerified
-                            ? `Pay at counter · ₹${scannedPass.totalPrice}`
-                            : `Paid · ₹${scannedPass.totalPrice}`}
+                              ? `Pay at counter · ₹${scannedPass.totalPrice}`
+                              : `Paid · ₹${scannedPass.totalPrice}`}
                         </Text>
                       </View>
                     </View>
@@ -1147,11 +1145,11 @@ export default function GuardAuditScreen() {
                     setScannedPass((prev) =>
                       prev
                         ? {
-                            ...prev,
-                            requiresCounterCheckout: true,
-                            verificationMode: 'COUNTER_HANDOFF',
-                            counterStatus: 'SENT_TO_COUNTER',
-                          }
+                          ...prev,
+                          requiresCounterCheckout: true,
+                          verificationMode: 'COUNTER_HANDOFF',
+                          counterStatus: 'SENT_TO_COUNTER',
+                        }
                         : prev
                     );
                     await sendOrderToCounter(
@@ -1177,14 +1175,14 @@ export default function GuardAuditScreen() {
                     setScannedPass((prev) =>
                       prev
                         ? {
-                            ...prev,
-                            exitVerified: true,
-                            requiresCounterCheckout: true,
-                            verificationMode: 'PHYSICAL_COUNTER_BILL',
-                            counterStatus: 'CLEARED_PHYSICAL_BILL',
-                            physicalBillRef: billRef,
-                            counterResolutionType: counterResolutionMode,
-                          }
+                          ...prev,
+                          exitVerified: true,
+                          requiresCounterCheckout: true,
+                          verificationMode: 'PHYSICAL_COUNTER_BILL',
+                          counterStatus: 'CLEARED_PHYSICAL_BILL',
+                          physicalBillRef: billRef,
+                          counterResolutionType: counterResolutionMode,
+                        }
                         : prev
                     );
                     await verifyOrderWithPhysicalBill({
@@ -1273,13 +1271,13 @@ export default function GuardAuditScreen() {
                       setScannedPass((prev) =>
                         prev
                           ? {
-                              ...prev,
-                              exitVerified: true,
-                              customerTrustScore:
-                                !wasAlreadyApproved && prev.customerPhone
-                                  ? Math.min(100, (prev.customerTrustScore ?? 95) + 1)
-                                  : prev.customerTrustScore,
-                            }
+                            ...prev,
+                            exitVerified: true,
+                            customerTrustScore:
+                              !wasAlreadyApproved && prev.customerPhone
+                                ? Math.min(100, (prev.customerTrustScore ?? 95) + 1)
+                                : prev.customerTrustScore,
+                          }
                           : prev
                       );
                       if (!wasAlreadyApproved && scannedPass.customerPhone) {
@@ -1302,10 +1300,10 @@ export default function GuardAuditScreen() {
                       {isPaymentUnconfirmed
                         ? `Blocked · Payment ${scannedPass.paymentStatus}`
                         : scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL'
-                        ? 'Cleared · Physical counter bill'
-                        : gateApproved
-                        ? 'Approved · Gate open'
-                        : 'Approve exit pass'}
+                          ? 'Cleared · Physical counter bill'
+                          : gateApproved
+                            ? 'Approved · Gate open'
+                            : 'Approve exit pass'}
                     </Text>
                   </TouchableOpacity>
                 </>
@@ -1599,7 +1597,7 @@ export default function GuardAuditScreen() {
                           style={[
                             styles.offerRowText,
                             formOfferType === opt.value &&
-                              styles.offerRowTextActive,
+                            styles.offerRowTextActive,
                           ]}
                         >
                           {opt.label}

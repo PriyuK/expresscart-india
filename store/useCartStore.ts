@@ -159,6 +159,10 @@ interface CartState {
     phone: string,
     otp: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  loginWithFirebaseToken: (
+    name: string,
+    idToken: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   loginAsStaff: (params: {
     employeeId: string;
     staffPin: string;
@@ -380,6 +384,42 @@ export const useCartStore = create<CartState>()(
           return {
             ok: false,
             error: res.error || 'OTP verification failed.',
+          };
+        }
+
+        setApiAuthToken(res.data.sessionToken);
+        set({
+          userProfile: { ...res.data.userProfile, role: 'SHOPPER' },
+          sessionToken: res.data.sessionToken,
+          isManager: false,
+          backendConnected: true,
+        });
+        return { ok: true };
+      },
+
+      loginWithFirebaseToken: async (name: string, idToken: string) => {
+        if (!idToken) {
+          return { ok: false, error: 'Missing Firebase verification token.' };
+        }
+
+        const res = await callAuthApi<{
+          ok: boolean;
+          userProfile?: UserProfile;
+          sessionToken?: string;
+          error?: string;
+        }>({
+          method: 'POST',
+          body: {
+            action: 'firebase-login',
+            name: name.trim() || 'Express Shopper',
+            idToken,
+          },
+        });
+
+        if (!res.ok || !res.data?.ok || !res.data.userProfile || !res.data.sessionToken) {
+          return {
+            ok: false,
+            error: res.error || 'Could not complete Firebase phone sign in.',
           };
         }
 

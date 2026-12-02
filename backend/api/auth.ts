@@ -17,6 +17,7 @@ import {
   getSessionFromRequest,
   requireStaffSession,
   sendSmsOtp,
+  readEnvFileVar,
 } from '../lib/auth';
 
 export default async function handler(req: any, res: any) {
@@ -70,6 +71,7 @@ export default async function handler(req: any, res: any) {
     phone,
     name,
     otp,
+    idToken,
     trustDelta,
     employeeId,
     staffPin,
@@ -77,6 +79,126 @@ export default async function handler(req: any, res: any) {
     isManager,
   } = body;
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+
+  if (action === 'firebase-login') {
+    const cleanIdToken = String(idToken || '').trim();
+    const tokenParts = cleanIdToken.split('.');
+    if (!cleanIdToken || tokenParts.length !== 3) {
+      return res
+        .status(401)
+        .json({ ok: false, error: 'Valid Firebase verification token required' });
+    }
+
+    const expectedProjectId = String(
+      process.env.FIREBASE_PROJECT_ID ||
+        process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ||
+        readEnvFileVar('FIREBASE_PROJECT_ID') ||
+        readEnvFileVar('EXPO_PUBLIC_FIREBASE_PROJECT_ID') ||
+        'expresscart-577dd'
+    ).trim();
+
+    try {
+      const normalized = tokenParts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = '='.repeat((4 - (normalized.length % 4)) % 4);
+      const decodedPayload = JSON.parse(
+        Buffer.from(normalized + pad, 'base64').toString('utf8')
+      );
+      if (decodedPayload?.aud !== expectedProjectId) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Invalid Firebase project token audience',
+        });
+      }
+    } catch {
+      return res
+        .status(401)
+        .json({ ok: false, error: 'Malformed Firebase token' });
+    }
+
+    const apiKey = String(
+      process.env.FIREBASE_WEB_API_KEY ||
+        process.env.EXPO_PUBLIC_FIREBASE_API_KEY ||
+        readEnvFileVar('FIREBASE_WEB_API_KEY') ||
+        readEnvFileVar('EXPO_PUBLIC_FIREBASE_API_KEY') ||
+        ''
+    ).trim();
+
+    if (!apiKey) {
+      return res.status(500).json({
+        ok: false,
+        error: 'Firebase authentication is not configured on the server',
+      });
+    }
+
+    try {
+      const lookupResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: cleanIdToken }),
+        }
+      );
+
+      if (!lookupResp.ok) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Invalid or expired Firebase phone verification. Please try again.',
+        });
+      }
+
+      const lookupJson = (await lookupResp.json()) as {
+        users?: Array<{ phoneNumber?: string }>;
+      };
+      const verifiedUser = lookupJson?.users?.[0];
+      const verifiedPhone = String(verifiedUser?.phoneNumber || '')
+        .replace(/\D/g, '')
+        .slice(-10);
+
+      if (verifiedPhone.length !== 10) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Verified phone number missing from Firebase session',
+        });
+      }
+
+      const existing = await dbGetUser(verifiedPhone);
+      const resolvedName = String(
+        name || existing?.name || 'Express Shopper'
+      ).trim();
+
+      const profile: BackendUserProfile = {
+        name: resolvedName,
+        phone: verifiedPhone,
+        role: 'SHOPPER',
+        isVerified: true,
+        aadhaarLast4: existing?.aadhaarLast4,
+        trustScore: existing?.trustScore ?? 95,
+        walletBalance: existing?.walletBalance ?? 0,
+        verifiedAt: new Date().toISOString(),
+      };
+
+      const saved = await dbUpsertUser(profile);
+      const sessionToken = signSessionToken({
+        role: 'SHOPPER',
+        phone: saved.phone,
+        name: saved.name,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        userProfile: saved,
+        sessionToken,
+      });
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: 'Unable to verify Firebase phone token right now.',
+      });
+    }
+  }
 
   if (action === 'send-otp') {
     if (cleanPhone.length !== 10) {

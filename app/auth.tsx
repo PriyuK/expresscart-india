@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   StyleSheet,
   Text,
@@ -11,6 +11,13 @@ import {
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { ChevronRight, LogOut, Check } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
+import {
+  isFirebasePhoneAuthConfigured,
+  sendFirebasePhoneOtp,
+  confirmFirebasePhoneOtp,
+  clearFirebasePhoneSession,
+  RECAPTCHA_CONTAINER_ID,
+} from '../utils/firebasePhoneAuth';
 import {
   ThemeColors,
   getThemeColors,
@@ -33,6 +40,7 @@ export default function AuthScreen() {
     sessionToken,
     requestShopperOtp,
     loginWithOtp,
+    loginWithFirebaseToken,
     loginAsStaff,
     logoutUser,
   } = useCartStore();
@@ -56,6 +64,13 @@ export default function AuthScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isSignedIn = Boolean(userProfile?.isVerified && sessionToken);
+  const usingFirebaseSms = isFirebasePhoneAuthConfigured();
+
+  useEffect(() => {
+    return () => {
+      clearFirebasePhoneSession();
+    };
+  }, []);
 
   const handleRequestOtp = async () => {
     const cleanPhone = phone.replace(/\D/g, '');
@@ -76,6 +91,20 @@ export default function AuthScreen() {
 
     setErrorMsg(null);
     setIsSubmitting(true);
+
+    if (usingFirebaseSms) {
+      const fbRes = await sendFirebasePhoneOtp(cleanPhone);
+      setIsSubmitting(false);
+      if (!fbRes.ok) {
+        setErrorMsg(fbRes.error || 'Could not send SMS OTP.');
+        return;
+      }
+      setPilotOtpHint(null);
+      setOtpInput('');
+      setOtpSent(true);
+      return;
+    }
+
     const res = await requestShopperOtp(cleanPhone);
     setIsSubmitting(false);
 
@@ -98,6 +127,24 @@ export default function AuthScreen() {
 
     setErrorMsg(null);
     setIsSubmitting(true);
+
+    if (usingFirebaseSms) {
+      const confirmRes = await confirmFirebasePhoneOtp(code);
+      if (!confirmRes.ok || !confirmRes.idToken) {
+        setIsSubmitting(false);
+        setErrorMsg(confirmRes.error || 'OTP verification failed.');
+        return;
+      }
+      const loginRes = await loginWithFirebaseToken(name, confirmRes.idToken);
+      setIsSubmitting(false);
+      if (!loginRes.ok) {
+        setErrorMsg(loginRes.error || 'Could not complete sign in.');
+        return;
+      }
+      router.replace('/shop');
+      return;
+    }
+
     const res = await loginWithOtp(name, phone, code);
     setIsSubmitting(false);
 
@@ -494,6 +541,7 @@ export default function AuthScreen() {
                     <TouchableOpacity
                       style={styles.switchRoleLink}
                       onPress={() => {
+                        clearFirebasePhoneSession();
                         setOtpSent(false);
                         setOtpInput('');
                         setPilotOtpHint(null);
@@ -506,12 +554,15 @@ export default function AuthScreen() {
                     </TouchableOpacity>
                   </View>
                 )}
+
+                <View nativeID={RECAPTCHA_CONTAINER_ID} />
               </View>
             )}
 
             <TouchableOpacity
               style={styles.switchRoleLink}
               onPress={() => {
+                clearFirebasePhoneSession();
                 setAuthTab(authTab === 'shopper' ? 'staff' : 'shopper');
                 setOtpSent(false);
                 setOtpInput('');
