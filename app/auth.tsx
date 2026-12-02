@@ -142,7 +142,7 @@ export default function AuthScreen() {
           setErrorMsg(loginRes.error || 'Could not complete SMS sign in.');
           return;
         }
-        router.replace('/shop');
+        router.replace('/');
         return;
       }
       setIsSubmitting(false);
@@ -232,7 +232,7 @@ export default function AuthScreen() {
         setErrorMsg(loginRes.error || 'Could not complete sign in.');
         return;
       }
-      router.replace('/shop');
+      router.replace('/');
       return;
     }
 
@@ -249,7 +249,7 @@ export default function AuthScreen() {
         setErrorMsg(loginRes.error || 'Could not complete sign in.');
         return;
       }
-      router.replace('/shop');
+      router.replace('/');
       return;
     }
 
@@ -261,7 +261,7 @@ export default function AuthScreen() {
       return;
     }
 
-    router.replace('/shop');
+    router.replace('/');
   };
 
   const handleStaffLogin = async () => {
@@ -363,7 +363,7 @@ export default function AuthScreen() {
 
               <TouchableOpacity
                 style={styles.primaryButton}
-                onPress={() => router.replace('/shop')}
+                onPress={() => router.push('/shop')}
                 activeOpacity={0.88}
               >
                 <Text style={styles.primaryButtonLabel}>Start shopping</Text>
@@ -642,7 +642,7 @@ export default function AuthScreen() {
                         : 'Send OTP'
                       : isSubmitting
                       ? 'Verifying...'
-                      : 'Verify & start shopping'}
+                      : 'Verify & continue'}
                   </Text>
                 </TouchableOpacity>
 

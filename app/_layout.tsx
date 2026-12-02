@@ -1,16 +1,20 @@
 import React, { useMemo } from 'react';
-import { View, StyleSheet, Platform } from 'react-native';
-import { Stack } from 'expo-router';
+import { View, StyleSheet, Platform, TouchableOpacity } from 'react-native';
+import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { ArrowLeft, Home } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
   ThemeColors,
   getThemeColors,
   FONTS,
   TYPOGRAPHY,
+  ICON,
+  SPACING,
 } from '../theme/tokens';
 
 export default function RootLayout() {
+  const router = useRouter();
   const isDarkMode = useCartStore((s) => s.isDarkMode);
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
@@ -33,6 +37,40 @@ export default function RootLayout() {
             },
             headerShadowVisible: false,
             contentStyle: { backgroundColor: COLORS.background },
+            headerLeft: ({ canGoBack }) => (
+              <TouchableOpacity
+                onPress={() => {
+                  if (canGoBack || router.canGoBack()) {
+                    router.back();
+                  } else {
+                    router.replace('/');
+                  }
+                }}
+                style={styles.headerNavBtn}
+                activeOpacity={0.7}
+                accessibilityLabel="Go back"
+              >
+                <ArrowLeft
+                  size={ICON.size}
+                  color={COLORS.textPrimary}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              </TouchableOpacity>
+            ),
+            headerRight: () => (
+              <TouchableOpacity
+                onPress={() => router.replace('/')}
+                style={styles.headerNavBtn}
+                activeOpacity={0.7}
+                accessibilityLabel="Home"
+              >
+                <Home
+                  size={ICON.size}
+                  color={COLORS.textPrimary}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              </TouchableOpacity>
+            ),
           }}
         >
           <Stack.Screen
@@ -111,5 +149,12 @@ const createStyles = (COLORS: ThemeColors) =>
             borderColor: COLORS.divider,
           }
         : {}),
+    },
+    headerNavBtn: {
+      width: 40,
+      height: 40,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginHorizontal: SPACING.xs,
     },
   });
