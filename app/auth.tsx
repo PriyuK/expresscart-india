@@ -20,7 +20,12 @@ import {
 } from '../utils/firebasePhoneAuth';
 import {
   isMsg91WidgetConfigured,
-  openMsg91OtpWidget,
+  initMsg91Headless,
+  getMsg91WidgetConfig,
+  sendMsg91Otp,
+  verifyMsg91Otp,
+  retryMsg91Otp,
+  resetMsg91OtpSession,
 } from '../utils/msg91OtpWidget';
 import {
   ThemeColors,
@@ -65,18 +70,38 @@ export default function AuthScreen() {
   const [otpSent, setOtpSent] = useState(false);
   const [otpInput, setOtpInput] = useState('');
   const [pilotOtpHint, setPilotOtpHint] = useState<string | null>(null);
+  const [statusHint, setStatusHint] = useState<string | null>(null);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+  const [retryCountUsed, setRetryCountUsed] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isSignedIn = Boolean(userProfile?.isVerified && sessionToken);
   const usingMsg91Sms = isMsg91WidgetConfigured();
   const usingFirebaseSms = !usingMsg91Sms && isFirebasePhoneAuthConfigured();
+  const otpLength = usingMsg91Sms ? getMsg91WidgetConfig().otpLength : 6;
+  const maxRetries = usingMsg91Sms ? getMsg91WidgetConfig().retryCount : 3;
+
+  useEffect(() => {
+    if (usingMsg91Sms && !isSignedIn) {
+      initMsg91Headless().catch(() => {});
+    }
+  }, [usingMsg91Sms, isSignedIn]);
 
   useEffect(() => {
     return () => {
       clearFirebasePhoneSession();
+      resetMsg91OtpSession();
     };
   }, []);
+
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = setTimeout(() => {
+      setResendCooldownSec((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [resendCooldownSec]);
 
   const handleRequestOtp = async () => {
     const cleanPhone = phone.replace(/\D/g, '');
@@ -96,26 +121,36 @@ export default function AuthScreen() {
     }
 
     setErrorMsg(null);
+    setStatusHint(null);
     setIsSubmitting(true);
 
     if (usingMsg91Sms) {
-      const widgetRes = await openMsg91OtpWidget(cleanPhone);
-      if (!widgetRes.ok || !widgetRes.accessToken) {
+      const sendRes = await sendMsg91Otp(cleanPhone);
+      if (!sendRes.ok) {
         setIsSubmitting(false);
-        setErrorMsg(widgetRes.error || 'SMS OTP verification did not complete.');
+        setErrorMsg(sendRes.error || 'Could not send SMS OTP.');
         return;
       }
-      const loginRes = await loginWithMsg91Token(
-        name,
-        widgetRes.accessToken,
-        cleanPhone
-      );
+      if (sendRes.autoVerifiedAccessToken) {
+        const loginRes = await loginWithMsg91Token(
+          name,
+          sendRes.autoVerifiedAccessToken,
+          cleanPhone
+        );
+        setIsSubmitting(false);
+        if (!loginRes.ok) {
+          setErrorMsg(loginRes.error || 'Could not complete SMS sign in.');
+          return;
+        }
+        router.replace('/shop');
+        return;
+      }
       setIsSubmitting(false);
-      if (!loginRes.ok) {
-        setErrorMsg(loginRes.error || 'Could not complete SMS sign in.');
-        return;
-      }
-      router.replace('/shop');
+      setPilotOtpHint(null);
+      setOtpInput('');
+      setOtpSent(true);
+      setRetryCountUsed(0);
+      setResendCooldownSec(getMsg91WidgetConfig().retryTimeSec || 10);
       return;
     }
 
@@ -145,15 +180,61 @@ export default function AuthScreen() {
     setOtpSent(true);
   };
 
+  const handleRetryMsg91Otp = async (channel: '11' | '12') => {
+    if (isSubmitting || resendCooldownSec > 0) return;
+    setErrorMsg(null);
+    setStatusHint(null);
+    setIsSubmitting(true);
+
+    const res = await retryMsg91Otp(channel);
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Could not resend OTP.');
+      return;
+    }
+
+    setRetryCountUsed((prev) => prev + 1);
+    setResendCooldownSec(getMsg91WidgetConfig().retryTimeSec || 10);
+    setStatusHint(
+      channel === '12'
+        ? 'OTP sent to your WhatsApp.'
+        : 'New OTP sent via SMS.'
+    );
+  };
+
   const handleVerifyOtp = async () => {
     const code = otpInput.trim();
-    if (!/^\d{6}$/.test(code)) {
-      setErrorMsg('Please enter the 6-digit OTP.');
+    const otpRegex = new RegExp(`^\\d{${otpLength}}$`);
+    if (!otpRegex.test(code)) {
+      setErrorMsg(`Please enter the ${otpLength}-digit OTP.`);
       return;
     }
 
     setErrorMsg(null);
+    setStatusHint(null);
     setIsSubmitting(true);
+
+    if (usingMsg91Sms) {
+      const verifyRes = await verifyMsg91Otp(code);
+      if (!verifyRes.ok || !verifyRes.accessToken) {
+        setIsSubmitting(false);
+        setErrorMsg(verifyRes.error || 'Invalid OTP.');
+        return;
+      }
+      const loginRes = await loginWithMsg91Token(
+        name,
+        verifyRes.accessToken,
+        phone.replace(/\D/g, '').slice(-10)
+      );
+      setIsSubmitting(false);
+      if (!loginRes.ok) {
+        setErrorMsg(loginRes.error || 'Could not complete sign in.');
+        return;
+      }
+      router.replace('/shop');
+      return;
+    }
 
     if (usingFirebaseSms) {
       const confirmRes = await confirmFirebasePhoneOtp(code);
@@ -340,7 +421,7 @@ export default function AuthScreen() {
                 {authTab === 'staff'
                   ? 'Enter your Employee ID and Staff PIN assigned by your store.'
                   : usingMsg91Sms
-                  ? 'Enter your mobile number to receive a real SMS OTP.'
+                  ? 'Enter your mobile number to receive a 4-digit SMS OTP.'
                   : 'Enter your mobile number to receive a 6-digit verification OTP.'}
               </Text>
             </View>
@@ -472,7 +553,7 @@ export default function AuthScreen() {
                 {otpSent && (
                   <View style={styles.fieldGroup}>
                     <Text style={styles.fieldLabel}>
-                      6-digit OTP sent to +91 {phone}
+                      {otpLength}-digit OTP sent to +91 {phone}
                     </Text>
                     {pilotOtpHint && (
                       <View style={styles.pilotBanner}>
@@ -482,16 +563,23 @@ export default function AuthScreen() {
                       </View>
                     )}
                     <TextInput
-                      style={styles.textInput}
+                      style={[styles.textInput, styles.otpTextInput]}
                       value={otpInput}
                       onChangeText={(t) =>
-                        setOtpInput(t.replace(/\D/g, '').slice(0, 6))
+                        setOtpInput(t.replace(/\D/g, '').slice(0, otpLength))
                       }
-                      placeholder="Enter 6-digit OTP"
+                      placeholder={'•'.repeat(otpLength)}
                       placeholderTextColor={COLORS.textSecondary}
                       keyboardType="numeric"
-                      maxLength={6}
+                      maxLength={otpLength}
+                      autoFocus
+                      autoComplete="one-time-code"
+                      textContentType="oneTimeCode"
+                      onSubmitEditing={handleVerifyOtp}
                     />
+                    {statusHint && (
+                      <Text style={styles.statusHintText}>{statusHint}</Text>
+                    )}
                   </View>
                 )}
 
@@ -543,19 +631,15 @@ export default function AuthScreen() {
 
                 <TouchableOpacity
                   style={styles.primaryButton}
-                  disabled={isSubmitting && !usingMsg91Sms}
+                  disabled={isSubmitting}
                   onPress={otpSent ? handleVerifyOtp : handleRequestOtp}
                   activeOpacity={0.88}
                 >
                   <Text style={styles.primaryButtonLabel}>
                     {!otpSent
-                      ? usingMsg91Sms
-                        ? isSubmitting
-                          ? 'Opening SMS verification...'
-                          : 'Verify mobile via SMS'
-                        : isSubmitting
-                        ? 'Sending code...'
-                        : 'Continue'
+                      ? isSubmitting
+                        ? 'Sending OTP...'
+                        : 'Send OTP'
                       : isSubmitting
                       ? 'Verifying...'
                       : 'Verify & start shopping'}
@@ -564,25 +648,58 @@ export default function AuthScreen() {
 
                 {otpSent && (
                   <View style={styles.otpActionsRow}>
+                    {usingMsg91Sms ? (
+                      resendCooldownSec > 0 ? (
+                        <Text style={styles.cooldownText}>
+                          Resend OTP in {resendCooldownSec}s
+                        </Text>
+                      ) : retryCountUsed < maxRetries ? (
+                        <View style={styles.resendGroup}>
+                          <TouchableOpacity
+                            style={styles.otpActionLink}
+                            disabled={isSubmitting}
+                            onPress={() => handleRetryMsg91Otp('11')}
+                          >
+                            <Text style={styles.switchRoleText}>Resend SMS</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.otpActionLink}
+                            disabled={isSubmitting}
+                            onPress={() => handleRetryMsg91Otp('12')}
+                          >
+                            <Text style={styles.switchRoleText}>WhatsApp</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <Text style={styles.cooldownText}>
+                          Resend limit reached
+                        </Text>
+                      )
+                    ) : (
+                      <TouchableOpacity
+                        style={styles.otpActionLink}
+                        disabled={isSubmitting}
+                        onPress={handleRequestOtp}
+                      >
+                        <Text style={styles.switchRoleText}>Resend OTP</Text>
+                      </TouchableOpacity>
+                    )}
                     <TouchableOpacity
-                      style={styles.switchRoleLink}
-                      disabled={isSubmitting}
-                      onPress={handleRequestOtp}
-                    >
-                      <Text style={styles.switchRoleText}>Resend OTP</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.switchRoleLink}
+                      style={styles.otpActionLink}
                       onPress={() => {
                         clearFirebasePhoneSession();
+                        resetMsg91OtpSession();
                         setOtpSent(false);
                         setOtpInput('');
                         setPilotOtpHint(null);
+                        setStatusHint(null);
+                        setResendCooldownSec(0);
+                        setRetryCountUsed(0);
                         setErrorMsg(null);
                       }}
                     >
                       <Text style={styles.switchRoleText}>
-                        Change mobile number
+                        Change number
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -596,10 +713,14 @@ export default function AuthScreen() {
               style={styles.switchRoleLink}
               onPress={() => {
                 clearFirebasePhoneSession();
+                resetMsg91OtpSession();
                 setAuthTab(authTab === 'shopper' ? 'staff' : 'shopper');
                 setOtpSent(false);
                 setOtpInput('');
                 setPilotOtpHint(null);
+                setStatusHint(null);
+                setResendCooldownSec(0);
+                setRetryCountUsed(0);
                 setErrorMsg(null);
               }}
             >
@@ -678,6 +799,20 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.textPrimary,
   },
+  otpTextInput: {
+    height: 54,
+    fontSize: 22,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    letterSpacing: 12,
+    textAlign: 'center',
+  },
+  statusHintText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightRegular,
+    color: COLORS.accent,
+    marginTop: 2,
+  },
   phoneInputRow: {
     flexDirection: 'row',
     gap: SPACING.sm,
@@ -718,8 +853,25 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   otpActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.md,
+  },
+  resendGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.page,
+  },
+  otpActionLink: {
+    minHeight: TOUCH_TARGET.min,
+    justifyContent: 'center',
+  },
+  cooldownText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightRegular,
+    color: COLORS.textSecondary,
   },
   switchRoleLink: {
     minHeight: TOUCH_TARGET.min,

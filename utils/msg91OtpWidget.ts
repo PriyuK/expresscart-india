@@ -6,7 +6,26 @@ const MSG91_SCRIPT_SRC = 'https://verify.msg91.com/otp-provider.js';
 
 declare global {
   interface Window {
-    initSendOTP?: (config: Record<string, any>) => void;
+    initSendOTP?: (config: Record<string, any>) => any;
+    sendOtp?: (
+      identifier: string,
+      success?: (data: any) => void,
+      failure?: (err: any) => void
+    ) => Promise<any> | void;
+    verifyOtp?: (
+      otp: string,
+      success?: (data: any) => void,
+      failure?: (err: any) => void,
+      reqId?: string
+    ) => Promise<any> | void;
+    retryOtp?: (
+      channel: string | null,
+      success?: (data: any) => void,
+      failure?: (err: any) => void,
+      reqId?: string
+    ) => Promise<any> | void;
+    getWidgetData?: () => any;
+    hcaptcha?: any;
   }
 }
 
@@ -17,6 +36,9 @@ export function isMsg91WidgetConfigured(): boolean {
 }
 
 let _scriptLoadPromise: Promise<void> | null = null;
+let _initPromise: Promise<void> | null = null;
+let _isInitialized = false;
+let _currentReqId: string | null = null;
 
 export function loadMsg91WidgetScript(): Promise<void> {
   if (Platform.OS !== 'web' || typeof document === 'undefined') {
@@ -88,9 +110,126 @@ function extractAccessToken(data: any): string {
   return '';
 }
 
-export async function openMsg91OtpWidget(
-  phone10: string
-): Promise<{ ok: boolean; accessToken?: string; error?: string }> {
+function extractErrorMessage(err: any, fallback: string): string {
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  const candidates = [
+    err?.message,
+    err?.data?.message,
+    err?.error,
+    Array.isArray(err?.errors) ? err.errors[0] : undefined,
+    Array.isArray(err?.data?.errors) ? err.data.errors[0] : undefined,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return fallback;
+}
+
+export async function initMsg91Headless(): Promise<void> {
+  if (!isMsg91WidgetConfigured()) {
+    throw new Error('MSG91 OTP widget is not configured for this environment.');
+  }
+
+  if (
+    _isInitialized &&
+    typeof window !== 'undefined' &&
+    typeof window.sendOtp === 'function' &&
+    window.getWidgetData?.()
+  ) {
+    return;
+  }
+
+  if (_initPromise) {
+    return _initPromise;
+  }
+
+  _initPromise = (async () => {
+    try {
+      await loadMsg91WidgetScript();
+
+      window.initSendOTP?.({
+        widgetId: MSG91_WIDGET_ID,
+        tokenAuth: MSG91_TOKEN_AUTH,
+        exposeMethods: true,
+        success: () => {},
+        failure: () => {},
+      });
+
+      let widgetData: any = null;
+      for (let i = 0; i < 60; i += 1) {
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.sendOtp === 'function' &&
+          typeof window.getWidgetData === 'function'
+        ) {
+          const wd = window.getWidgetData();
+          if (wd) {
+            widgetData = wd;
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      if (!widgetData) {
+        throw new Error('SMS verification service took too long to initialize.');
+      }
+
+      if (
+        widgetData.captchaValidations &&
+        widgetData.widgetMeta?.captcha_type === 1
+      ) {
+        for (let i = 0; i < 40; i += 1) {
+          if (typeof window.hcaptcha !== 'undefined') {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+
+      _isInitialized = true;
+    } catch (err) {
+      _isInitialized = false;
+      _initPromise = null;
+      throw err;
+    }
+  })();
+
+  return _initPromise;
+}
+
+export function getMsg91WidgetConfig(): {
+  otpLength: number;
+  retryTimeSec: number;
+  retryCount: number;
+} {
+  const wd =
+    typeof window !== 'undefined' && typeof window.getWidgetData === 'function'
+      ? window.getWidgetData()
+      : null;
+
+  return {
+    otpLength: Number(wd?.otpLength) || 4,
+    retryTimeSec: Number(wd?.retryTime) || 10,
+    retryCount: Number(wd?.retryCount ?? 2),
+  };
+}
+
+export function resetMsg91OtpSession(): void {
+  _currentReqId = null;
+}
+
+export async function sendMsg91Otp(phone10: string): Promise<{
+  ok: boolean;
+  reqId?: string;
+  autoVerifiedAccessToken?: string;
+  error?: string;
+}> {
   if (!isMsg91WidgetConfigured()) {
     return {
       ok: false,
@@ -104,53 +243,251 @@ export async function openMsg91OtpWidget(
   }
 
   try {
-    await loadMsg91WidgetScript();
+    await initMsg91Headless();
   } catch (err: any) {
     return {
       ok: false,
-      error: err?.message || 'Unable to load SMS OTP verification widget.',
+      error: extractErrorMessage(err, 'Unable to initialize SMS verification.'),
+    };
+  }
+
+  if (typeof window.sendOtp !== 'function') {
+    return { ok: false, error: 'SMS OTP sender is not ready. Please try again.' };
+  }
+
+  _currentReqId = null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const done = (result: {
+      ok: boolean;
+      reqId?: string;
+      autoVerifiedAccessToken?: string;
+      error?: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+
+    timer = setTimeout(() => {
+      done({ ok: false, error: 'Sending OTP timed out. Please try again.' });
+    }, 20000);
+
+    try {
+      const maybePromise = window.sendOtp?.(
+        `91${cleanPhone}`,
+        (data: any) => {
+          const reqId =
+            data?.message ||
+            data?.data?.request_id ||
+            data?.data?.requestId ||
+            data?.data?.reqId ||
+            '';
+          _currentReqId =
+            typeof reqId === 'string' && reqId.trim() ? reqId.trim() : null;
+
+          if (data?.invisibleVerified && data?.['access-token']) {
+            done({
+              ok: true,
+              reqId: _currentReqId || undefined,
+              autoVerifiedAccessToken: String(data['access-token']),
+            });
+            return;
+          }
+
+          done({
+            ok: true,
+            reqId: _currentReqId || undefined,
+          });
+        },
+        (err: any) => {
+          done({
+            ok: false,
+            error: extractErrorMessage(
+              err,
+              'Could not send SMS OTP. Please try again.'
+            ),
+          });
+        }
+      );
+
+      if (maybePromise && typeof (maybePromise as Promise<any>).then === 'function') {
+        (maybePromise as Promise<any>)
+          .then(() => {
+            if (!settled) {
+              setTimeout(() => {
+                done({
+                  ok: false,
+                  error:
+                    'Verification check did not complete. Please try again.',
+                });
+              }, 150);
+            }
+          })
+          .catch((err: any) => {
+            done({
+              ok: false,
+              error: extractErrorMessage(
+                err,
+                'Could not send SMS OTP. Please try again.'
+              ),
+            });
+          });
+      }
+    } catch (err: any) {
+      done({
+        ok: false,
+        error: extractErrorMessage(
+          err,
+          'Could not send SMS OTP. Please try again.'
+        ),
+      });
+    }
+  });
+}
+
+export async function verifyMsg91Otp(otp: string): Promise<{
+  ok: boolean;
+  accessToken?: string;
+  error?: string;
+}> {
+  const cleanOtp = otp.replace(/\D/g, '');
+  if (cleanOtp.length < 4 || cleanOtp.length > 6) {
+    return { ok: false, error: 'Please enter a valid OTP.' };
+  }
+
+  if (typeof window === 'undefined' || typeof window.verifyOtp !== 'function') {
+    return {
+      ok: false,
+      error: 'OTP verification is not ready. Please request a new OTP.',
     };
   }
 
   return new Promise((resolve) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const done = (result: { ok: boolean; accessToken?: string; error?: string }) => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       resolve(result);
     };
 
+    timer = setTimeout(() => {
+      done({ ok: false, error: 'OTP verification timed out. Please try again.' });
+    }, 15000);
+
     try {
-      window.initSendOTP?.({
-        widgetId: MSG91_WIDGET_ID,
-        tokenAuth: MSG91_TOKEN_AUTH,
-        identifier: `91${cleanPhone}`,
-        exposeMethods: false,
-        success: (data: any) => {
-          const token = extractAccessToken(data);
-          if (!token) {
+      const maybePromise = window.verifyOtp?.(
+        cleanOtp,
+        (data: any) => {
+          const accessToken = extractAccessToken(data);
+          if (!accessToken) {
             done({
               ok: false,
               error: 'OTP verified, but verification token was missing.',
             });
             return;
           }
-          done({ ok: true, accessToken: token });
+          _currentReqId = null;
+          done({ ok: true, accessToken });
         },
-        failure: (err: any) => {
-          const msg =
-            typeof err === 'string'
-              ? err
-              : err?.message ||
-                err?.error ||
-                'OTP verification was cancelled or failed.';
-          done({ ok: false, error: String(msg) });
+        (err: any) => {
+          done({
+            ok: false,
+            error: extractErrorMessage(
+              err,
+              'Invalid or expired OTP. Please try again.'
+            ),
+          });
         },
-      });
+        _currentReqId || undefined
+      );
+
+      if (maybePromise && typeof (maybePromise as Promise<any>).catch === 'function') {
+        (maybePromise as Promise<any>).catch((err: any) => {
+          done({
+            ok: false,
+            error: extractErrorMessage(
+              err,
+              'Invalid or expired OTP. Please try again.'
+            ),
+          });
+        });
+      }
     } catch (err: any) {
       done({
         ok: false,
-        error: err?.message || 'Could not open SMS OTP widget.',
+        error: extractErrorMessage(
+          err,
+          'Invalid or expired OTP. Please try again.'
+        ),
+      });
+    }
+  });
+}
+
+export async function retryMsg91Otp(
+  channel: '11' | '12' = '11'
+): Promise<{ ok: boolean; error?: string }> {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.retryOtp !== 'function' ||
+    !_currentReqId
+  ) {
+    return {
+      ok: false,
+      error: 'Please request a fresh OTP first.',
+    };
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const done = (result: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+
+    timer = setTimeout(() => {
+      done({ ok: false, error: 'Resend request timed out. Please try again.' });
+    }, 15000);
+
+    try {
+      const maybePromise = window.retryOtp?.(
+        channel,
+        () => {
+          done({ ok: true });
+        },
+        (err: any) => {
+          done({
+            ok: false,
+            error: extractErrorMessage(err, 'Could not resend OTP right now.'),
+          });
+        },
+        _currentReqId || undefined
+      );
+
+      if (maybePromise && typeof (maybePromise as Promise<any>).catch === 'function') {
+        (maybePromise as Promise<any>).catch((err: any) => {
+          done({
+            ok: false,
+            error: extractErrorMessage(err, 'Could not resend OTP right now.'),
+          });
+        });
+      }
+    } catch (err: any) {
+      done({
+        ok: false,
+        error: extractErrorMessage(err, 'Could not resend OTP right now.'),
       });
     }
   });
