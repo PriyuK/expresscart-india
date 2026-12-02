@@ -10,6 +10,11 @@ import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, ScanLine } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
+  analyzeVideoFrame,
+  comparePackageColors,
+  CartWatchEvent,
+} from '../utils/cartWatchCv';
+import {
   ThemeColors,
   getThemeColors,
   FONTS,
@@ -33,6 +38,16 @@ export interface ScannerViewProps {
   cooldownLabel?: string;
   manualSubmitLabel?: string;
   showManualEntry?: boolean;
+  enableCartWatch?: boolean;
+  lastScannedProduct?: {
+    barcode: string;
+    name: string;
+    storePrice: number;
+    packageColorHex?: string;
+    packageColorName?: string;
+    scannedAt: number;
+  } | null;
+  onCartWatchEvent?: (event: CartWatchEvent) => void;
 }
 
 const DEBOUNCE_MS = 1000;
@@ -82,6 +97,9 @@ export default function ScannerView({
   cooldownLabel,
   manualSubmitLabel = 'Add',
   showManualEntry = true,
+  enableCartWatch = false,
+  lastScannedProduct = null,
+  onCartWatchEvent,
 }: ScannerViewProps) {
   const isDarkMode = useCartStore((s) => s.isDarkMode);
   const COLORS = getThemeColors(isDarkMode);
@@ -107,12 +125,28 @@ export default function ScannerView({
   const onScanRef = useRef(onScan);
   onScanRef.current = onScan;
 
+  const prevGrayRef = useRef<Uint8Array | null>(null);
+  const coveredStreakRef = useRef<number>(0);
+  const motionStreakRef = useRef<number>(0);
+  const lastCoveredEmitRef = useRef<number>(0);
+  const lastMotionEmitRef = useRef<number>(0);
+  const checkedScanAtRef = useRef<number>(0);
+  const onCartWatchEventRef = useRef(onCartWatchEvent);
+  onCartWatchEventRef.current = onCartWatchEvent;
+  const lastScannedProductRef = useRef(lastScannedProduct);
+  lastScannedProductRef.current = lastScannedProduct;
+  const cartItemCountRef = useRef(cartItemCount);
+  cartItemCountRef.current = cartItemCount;
+
   const [flashActive, setFlashActive] = useState(false);
   const [cooldownActive, setCooldownActive] = useState(false);
   const [cameraStarted, setCameraStarted] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [needsUserGesture, setNeedsUserGesture] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
+  const [cartWatchStatus, setCartWatchStatus] = useState<
+    'idle' | 'watching' | 'covered' | 'motion'
+  >('idle');
 
   const triggerScan = useCallback(
     (data: string) => {
@@ -230,6 +264,114 @@ export default function ScannerView({
     };
   }, [effectiveActiveScan, startCamera, stopCamera]);
 
+  // Live On-Device Camera Cart-Watch Computer Vision Loop
+  useEffect(() => {
+    if (
+      !enableCartWatch ||
+      !cameraStarted ||
+      scanMode !== 'barcode' ||
+      typeof document === 'undefined'
+    ) {
+      prevGrayRef.current = null;
+      coveredStreakRef.current = 0;
+      motionStreakRef.current = 0;
+      setCartWatchStatus('idle');
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    setCartWatchStatus('watching');
+
+    const cvTimer = setInterval(() => {
+      const containerEl = document.getElementById(readerElementId);
+      const video = containerEl?.querySelector('video') as HTMLVideoElement | null;
+      if (!video) return;
+
+      const analysis = analyzeVideoFrame(video, prevGrayRef.current, canvas);
+      if (!analysis) return;
+      prevGrayRef.current = analysis.gray;
+
+      const now = Date.now();
+
+      // 1. Lens Covered / Obstructed Check
+      if (analysis.isCovered) {
+        coveredStreakRef.current += 1;
+        motionStreakRef.current = 0;
+        if (coveredStreakRef.current >= 4) {
+          setCartWatchStatus('covered');
+          if (now - lastCoveredEmitRef.current > 15000) {
+            lastCoveredEmitRef.current = now;
+            onCartWatchEventRef.current?.({
+              type: 'CAMERA_COVERED',
+              meanLuma: Math.round(analysis.meanLuma),
+            });
+          }
+        }
+        return;
+      }
+
+      coveredStreakRef.current = 0;
+
+      // 2. Post-Scan Package Color Anti-Swap Check (0.9s - 4.5s after barcode scan)
+      const recentScan = lastScannedProductRef.current;
+      if (
+        recentScan &&
+        checkedScanAtRef.current !== recentScan.scannedAt &&
+        now - recentScan.scannedAt >= 900 &&
+        now - recentScan.scannedAt <= 4500 &&
+        recentScan.packageColorHex
+      ) {
+        checkedScanAtRef.current = recentScan.scannedAt;
+        const colorCheck = comparePackageColors(
+          recentScan.packageColorHex,
+          analysis.dominantColorHex,
+          analysis.dominantColorName,
+          analysis.dominantSaturation
+        );
+        if (colorCheck.mismatch) {
+          onCartWatchEventRef.current?.({
+            type: 'COLOR_MISMATCH',
+            barcode: recentScan.barcode,
+            productName: recentScan.name,
+            storePrice: recentScan.storePrice,
+            expectedColor: recentScan.packageColorName || recentScan.packageColorHex,
+            detectedColor: analysis.dominantColorHex,
+            detectedColorName: analysis.dominantColorName,
+            hueDiffDeg: colorCheck.hueDiffDeg,
+          });
+        }
+      }
+
+      // 3. Sustained Basket Drop Motion Outside Scan Window
+      if (
+        analysis.motionScore >= 24 &&
+        cartItemCountRef.current > 0 &&
+        now - lastScannedTime.current > 6000
+      ) {
+        motionStreakRef.current += 1;
+        if (motionStreakRef.current >= 2) {
+          motionStreakRef.current = 0;
+          setCartWatchStatus('motion');
+          if (now - lastMotionEmitRef.current > 20000) {
+            lastMotionEmitRef.current = now;
+            onCartWatchEventRef.current?.({
+              type: 'UNSCANNED_MOTION',
+              motionScore: analysis.motionScore,
+            });
+          }
+        }
+      } else {
+        motionStreakRef.current = 0;
+        setCartWatchStatus('watching');
+      }
+    }, 500);
+
+    return () => {
+      clearInterval(cvTimer);
+      prevGrayRef.current = null;
+    };
+  }, [enableCartWatch, cameraStarted, scanMode, readerElementId]);
+
   const handleManualSubmit = () => {
     if (!manualBarcode.trim()) return;
     triggerScan(manualBarcode.trim());
@@ -325,6 +467,24 @@ export default function ScannerView({
           ]}
           pointerEvents="none"
         >
+          {enableCartWatch && (
+            <View style={styles.cartWatchBadge}>
+              <View
+                style={[
+                  styles.cartWatchDot,
+                  {
+                    backgroundColor:
+                      cartWatchStatus === 'covered'
+                        ? COLORS.danger
+                        : COLORS.accent,
+                  },
+                ]}
+              />
+              <Text style={styles.cartWatchBadgeText}>
+                {cartWatchStatus === 'covered' ? 'Lens covered' : 'Cart-Watch'}
+              </Text>
+            </View>
+          )}
           <View
             style={[
               styles.reticle,
@@ -478,6 +638,29 @@ const createStyles = (COLORS: ThemeColors) =>
       paddingHorizontal: SPACING.md,
       paddingVertical: SPACING.xs,
       borderRadius: RADIUS.full,
+    },
+    cartWatchBadge: {
+      position: 'absolute',
+      top: SPACING.md,
+      left: SPACING.md,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: 'rgba(17, 24, 39, 0.72)',
+      paddingHorizontal: SPACING.sm,
+      paddingVertical: 4,
+      borderRadius: RADIUS.full,
+    },
+    cartWatchDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+    },
+    cartWatchBadgeText: {
+      fontFamily: FONTS.sans,
+      fontSize: 11,
+      fontWeight: TYPOGRAPHY.weightSemibold,
+      color: COLORS.white,
     },
     manualEntryBar: {
       position: 'absolute',

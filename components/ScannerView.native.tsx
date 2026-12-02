@@ -10,6 +10,7 @@ import { CameraView, useCameraPermissions, BarcodeScanningResult } from 'expo-ca
 import * as Haptics from 'expo-haptics';
 import { Camera, ScanLine } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
+import { CartWatchEvent } from '../utils/cartWatchCv';
 import {
   ThemeColors,
   getThemeColors,
@@ -34,6 +35,16 @@ export interface ScannerViewProps {
   cooldownLabel?: string;
   manualSubmitLabel?: string;
   showManualEntry?: boolean;
+  enableCartWatch?: boolean;
+  lastScannedProduct?: {
+    barcode: string;
+    name: string;
+    storePrice: number;
+    packageColorHex?: string;
+    packageColorName?: string;
+    scannedAt: number;
+  } | null;
+  onCartWatchEvent?: (event: CartWatchEvent) => void;
 }
 
 const DEBOUNCE_MS = 1000;

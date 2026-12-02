@@ -255,6 +255,7 @@ interface CartState {
   unscannedDropAlert: boolean;
   swappedUnpaidBarcodesInBasket: string[];
   triggerUnscannedDropAlert: () => void;
+  recordCartWatchFlag: (flag: Omit<SecurityFlag, 'id' | 'timestamp'>) => void;
   resolveUnscannedDropAlert: (scanBarcode?: string) => void;
   simulateBarcodeSwapAttempt: (
     scannedBarcode: string,
@@ -1193,6 +1194,33 @@ export const useCartStore = create<CartState>()(
         }));
       },
 
+      recordCartWatchFlag: (flagInput) => {
+        const now = Date.now();
+        const state = get();
+        const duplicate = state.securityFlags.find(
+          (f) =>
+            !f.resolved &&
+            f.type === flagInput.type &&
+            (f.scannedBarcode || '') === (flagInput.scannedBarcode || '') &&
+            f.id.startsWith('CV-') &&
+            now - Number(f.id.split('-')[1] || 0) < 15000
+        );
+        if (duplicate) return;
+
+        const flag: SecurityFlag = {
+          ...flagInput,
+          id: `CV-${now}`,
+          timestamp: new Date().toLocaleTimeString(),
+        };
+        set((prev) => ({
+          unscannedDropAlert:
+            flagInput.type === 'UNSCANNED_DROP_DETECTED'
+              ? true
+              : prev.unscannedDropAlert,
+          securityFlags: [flag, ...prev.securityFlags.slice(0, 19)],
+        }));
+      },
+
       resolveUnscannedDropAlert: (scanBarcode?: string) => {
         if (scanBarcode) {
           get().addItemByBarcode(scanBarcode);
@@ -1305,17 +1333,33 @@ export const useCartStore = create<CartState>()(
         }
 
         if (slot === 1) {
-          set({
+          set((prev) => ({
             items: updatedList,
             lastScannedItem: updatedItem!,
             duplicateFamilyAlert: duplicateMsg,
-          });
+            unscannedDropAlert: false,
+            securityFlags: prev.unscannedDropAlert
+              ? prev.securityFlags.map((f) =>
+                  f.type === 'UNSCANNED_DROP_DETECTED'
+                    ? { ...f, resolved: true }
+                    : f
+                )
+              : prev.securityFlags,
+          }));
         } else {
-          set({
+          set((prev) => ({
             familySecondaryItems: updatedList,
             lastScannedItem: updatedItem!,
             duplicateFamilyAlert: duplicateMsg,
-          });
+            unscannedDropAlert: false,
+            securityFlags: prev.unscannedDropAlert
+              ? prev.securityFlags.map((f) =>
+                  f.type === 'UNSCANNED_DROP_DETECTED'
+                    ? { ...f, resolved: true }
+                    : f
+                )
+              : prev.securityFlags,
+          }));
         }
 
         if (get().familySession?.isActive) {

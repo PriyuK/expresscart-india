@@ -44,6 +44,11 @@ import {
 } from '../utils/csvCatalog';
 import { getCurrentDevicePosition } from '../utils/geolocation';
 import {
+  connectUsbSerialScale,
+  connectBluetoothScale,
+  ScaleConnection,
+} from '../utils/weightScale';
+import {
   ThemeColors,
   getThemeColors,
   FONTS,
@@ -211,6 +216,16 @@ export default function GuardAuditScreen() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [orderLookupInput, setOrderLookupInput] = useState('');
   const [measuredWeightInput, setMeasuredWeightInput] = useState('');
+  const [scaleConnection, setScaleConnection] =
+    useState<ScaleConnection | null>(null);
+  const [scaleConnecting, setScaleConnecting] = useState<
+    'usb' | 'bluetooth' | null
+  >(null);
+  const [scaleLiveReading, setScaleLiveReading] = useState<{
+    grams: number;
+    stable: boolean;
+  } | null>(null);
+  const [scaleError, setScaleError] = useState<string | null>(null);
   const [physicalBillInput, setPhysicalBillInput] = useState('');
   const [counterClearLoading, setCounterClearLoading] = useState(false);
   const [counterClearError, setCounterClearError] = useState<string | null>(null);
@@ -275,6 +290,39 @@ export default function GuardAuditScreen() {
       syncStoreCatalogApi();
     }
   }, [isStaff, fetchOrderHistory, syncStoreCatalogApi]);
+
+  useEffect(() => {
+    return () => {
+      scaleConnection?.disconnect().catch(() => {});
+    };
+  }, [scaleConnection]);
+
+  const handleConnectScale = async (mode: 'usb' | 'bluetooth') => {
+    setScaleError(null);
+    setScaleConnecting(mode);
+    const connector =
+      mode === 'usb' ? connectUsbSerialScale : connectBluetoothScale;
+    const res = await connector(
+      (reading) => {
+        setScaleLiveReading({
+          grams: reading.grams,
+          stable: reading.stable,
+        });
+        setMeasuredWeightInput(String(reading.grams));
+      },
+      (reason) => {
+        setScaleConnection(null);
+        setScaleLiveReading(null);
+        if (reason) setScaleError(reason);
+      }
+    );
+    setScaleConnecting(null);
+    if (!res.ok) {
+      setScaleError(res.error);
+      return;
+    }
+    setScaleConnection(res.connection);
+  };
 
   const catalogByBarcode = useMemo(() => {
     const map: Record<string, CatalogItem> = { ...CATALOG_BY_BARCODE };
@@ -1317,6 +1365,71 @@ export default function GuardAuditScreen() {
                   Expected {expectedWeight} g
                 </Text>
               </View>
+
+              {Platform.OS === 'web' && (
+                <>
+                  {scaleConnection ? (
+                    <View style={styles.scaleConnectedBar}>
+                      <Text style={styles.feedbackText} numberOfLines={1}>
+                        {scaleConnection.label} ·{' '}
+                        {scaleLiveReading
+                          ? `${scaleLiveReading.grams} g (${
+                              scaleLiveReading.stable ? 'Stable' : 'Measuring...'
+                            })`
+                          : 'Waiting for weight...'}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={async () => {
+                          await scaleConnection.disconnect();
+                          setScaleConnection(null);
+                          setScaleLiveReading(null);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.editLinkText,
+                            { color: COLORS.danger },
+                          ]}
+                        >
+                          Disconnect
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <View style={styles.twoColRow}>
+                      <TouchableOpacity
+                        style={styles.secondaryOutlineBtn}
+                        disabled={scaleConnecting !== null}
+                        onPress={() => handleConnectScale('usb')}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.secondaryOutlineBtnText}>
+                          {scaleConnecting === 'usb'
+                            ? 'Connecting USB...'
+                            : 'Connect USB scale'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.secondaryOutlineBtn}
+                        disabled={scaleConnecting !== null}
+                        onPress={() => handleConnectScale('bluetooth')}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.secondaryOutlineBtnText}>
+                          {scaleConnecting === 'bluetooth'
+                            ? 'Pairing BLE...'
+                            : 'Bluetooth scale'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {scaleError && (
+                    <Text style={styles.errorText}>{scaleError}</Text>
+                  )}
+                </>
+              )}
+
               <TextInput
                 style={styles.lookupInput}
                 value={measuredWeightInput}
@@ -2990,5 +3103,15 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontSize: TYPOGRAPHY.captionSize,
     color: COLORS.textPrimary,
     textAlignVertical: 'top',
+  },
+  scaleConnectedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.discountBg,
+    borderRadius: RADIUS.card,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
   },
 });

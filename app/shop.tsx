@@ -24,6 +24,7 @@ import {
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
 import { useCartStore } from '../store/useCartStore';
+import { CartWatchEvent } from '../utils/cartWatchCv';
 import {
   STORE_CATEGORIES,
   CATALOG_BY_BARCODE,
@@ -58,6 +59,9 @@ export default function ShopScreen() {
     syncFamilyRoomWithBackend,
     duplicateFamilyAlert,
     clearDuplicateFamilyAlert,
+    unscannedDropAlert,
+    recordCartWatchFlag,
+    resolveUnscannedDropAlert,
     isOfflineDeadZone,
     addItemByBarcode,
     incrementItem,
@@ -79,6 +83,14 @@ export default function ShopScreen() {
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
+  } | null>(null);
+  const [lastScannedProduct, setLastScannedProduct] = useState<{
+    barcode: string;
+    name: string;
+    storePrice: number;
+    packageColorHex?: string;
+    packageColorName?: string;
+    scannedAt: number;
   } | null>(null);
 
   useEffect(() => {
@@ -103,6 +115,17 @@ export default function ShopScreen() {
     const ok = addItemByBarcode(barcode);
     if (ok) {
       const added = useCartStore.getState().lastScannedItem;
+      const cat = added ? catalogByBarcode[added.barcode] : undefined;
+      if (added) {
+        setLastScannedProduct({
+          barcode: added.barcode,
+          name: added.name,
+          storePrice: added.storePrice,
+          packageColorHex: added.packageColorHex || cat?.packageColorHex,
+          packageColorName: added.packageColorName || cat?.packageColorName,
+          scannedAt: Date.now(),
+        });
+      }
       setScanBanner({
         type: 'success',
         text: `Added ${added?.name ?? barcode} · ₹${added?.storePrice ?? ''}`,
@@ -111,6 +134,44 @@ export default function ShopScreen() {
       setScanBanner({
         type: 'error',
         text: `Item ${barcode} not found`,
+      });
+    }
+  };
+
+  const handleCartWatchEvent = (event: CartWatchEvent) => {
+    if (event.type === 'CAMERA_COVERED') {
+      setScanBanner({
+        type: 'error',
+        text: 'Camera looks covered — keep lens clear while scanning',
+      });
+      recordCartWatchFlag({
+        type: 'CAMERA_COVERED',
+        resolved: false,
+        note: `Live camera CV detected covered lens (mean luminance ${event.meanLuma}/255).`,
+      });
+      return;
+    }
+
+    if (event.type === 'UNSCANNED_MOTION') {
+      recordCartWatchFlag({
+        type: 'UNSCANNED_DROP_DETECTED',
+        resolved: false,
+        note: `Live camera CV detected basket motion (${event.motionScore}% frame change) without a matching barcode scan.`,
+      });
+      return;
+    }
+
+    if (event.type === 'COLOR_MISMATCH') {
+      // Silent anti-swap telemetry saved onto order for Exit Gate inspection
+      recordCartWatchFlag({
+        type: 'BARCODE_SWAP_SUSPECTED',
+        scannedBarcode: event.barcode,
+        scannedName: event.productName,
+        scannedPrice: event.storePrice,
+        expectedColor: event.expectedColor,
+        detectedColor: `${event.detectedColorName} (${event.detectedColor})`,
+        resolved: false,
+        note: `On-device CV color mismatch after scanning ${event.productName}: expected ${event.expectedColor}, camera saw ${event.detectedColorName} (${event.detectedColor}).`,
       });
     }
   };
@@ -189,6 +250,9 @@ export default function ShopScreen() {
           onWakeScanner={() => setIsRollingSleep(false)}
           cartTotalPrice={totalPrice}
           cartItemCount={totalItemCount}
+          enableCartWatch={true}
+          lastScannedProduct={lastScannedProduct}
+          onCartWatchEvent={handleCartWatchEvent}
         />
 
         <TouchableOpacity
@@ -216,6 +280,24 @@ export default function ShopScreen() {
 
       {/* Main Content Area */}
       <View style={styles.cartSection}>
+        {unscannedDropAlert && (
+          <View style={styles.noticeBar}>
+            <Text style={styles.noticeBarText} numberOfLines={2}>
+              Item placed in cart? Scan its barcode to add it.
+            </Text>
+            <TouchableOpacity
+              style={styles.noticeDismiss}
+              onPress={() => resolveUnscannedDropAlert()}
+            >
+              <X
+                size={ICON.size}
+                color={COLORS.textSecondary}
+                strokeWidth={ICON.strokeWidth}
+              />
+            </TouchableOpacity>
+          </View>
+        )}
+
         {duplicateFamilyAlert && (
           <View style={styles.noticeBar}>
             <Users
