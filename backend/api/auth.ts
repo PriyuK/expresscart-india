@@ -72,6 +72,7 @@ export default async function handler(req: any, res: any) {
     name,
     otp,
     idToken,
+    accessToken,
     trustDelta,
     employeeId,
     staffPin,
@@ -79,6 +80,122 @@ export default async function handler(req: any, res: any) {
     isManager,
   } = body;
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+
+  if (action === 'msg91-login') {
+    const cleanAccessToken = String(accessToken || '').trim();
+    if (!cleanAccessToken) {
+      return res
+        .status(401)
+        .json({ ok: false, error: 'Valid MSG91 verification token required' });
+    }
+
+    const authkey = String(
+      process.env.MSG91_AUTH_KEY || readEnvFileVar('MSG91_AUTH_KEY') || ''
+    ).trim();
+
+    if (!authkey) {
+      return res.status(500).json({
+        ok: false,
+        error: 'MSG91 verification is not configured on the server',
+      });
+    }
+
+    try {
+      const verifyResp = await fetch(
+        'https://control.msg91.com/api/v5/widget/verifyAccessToken',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authkey,
+            'access-token': cleanAccessToken,
+          }),
+        }
+      );
+
+      const verifyJson = (await verifyResp.json().catch(() => ({}))) as {
+        type?: string;
+        message?: string;
+        data?: { mobile?: string };
+      };
+
+      if (!verifyResp.ok || verifyJson?.type !== 'success') {
+        return res.status(401).json({
+          ok: false,
+          error: 'Invalid or expired MSG91 OTP verification. Please try again.',
+        });
+      }
+
+      let resolvedDigits = String(
+        verifyJson?.message || verifyJson?.data?.mobile || ''
+      )
+        .replace(/\D/g, '')
+        .slice(-10);
+
+      if (resolvedDigits.length !== 10 && cleanAccessToken.split('.').length === 3) {
+        try {
+          const payloadB64 = cleanAccessToken
+            .split('.')[1]
+            .replace(/-/g, '+')
+            .replace(/_/g, '/');
+          const pad = '='.repeat((4 - (payloadB64.length % 4)) % 4);
+          const decoded = JSON.parse(
+            Buffer.from(payloadB64 + pad, 'base64').toString('utf8')
+          );
+          resolvedDigits = String(
+            decoded?.mobile || decoded?.identifier || decoded?.phone || ''
+          )
+            .replace(/\D/g, '')
+            .slice(-10);
+        } catch {}
+      }
+
+      if (resolvedDigits.length !== 10) {
+        resolvedDigits = cleanPhone;
+      }
+
+      if (resolvedDigits.length !== 10) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Verified 10-digit mobile number missing from MSG91 token.',
+        });
+      }
+
+      const existing = await dbGetUser(resolvedDigits);
+      const resolvedName = String(
+        name || existing?.name || 'Express Shopper'
+      ).trim();
+
+      const profile: BackendUserProfile = {
+        name: resolvedName,
+        phone: resolvedDigits,
+        role: 'SHOPPER',
+        isVerified: true,
+        aadhaarLast4: existing?.aadhaarLast4,
+        trustScore: existing?.trustScore ?? 95,
+        walletBalance: existing?.walletBalance ?? 0,
+        verifiedAt: new Date().toISOString(),
+      };
+
+      const saved = await dbUpsertUser(profile);
+      const sessionToken = signSessionToken({
+        role: 'SHOPPER',
+        phone: saved.phone,
+        name: saved.name,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        userProfile: saved,
+        sessionToken,
+      });
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: 'Unable to verify MSG91 OTP right now. Please try again.',
+      });
+    }
+  }
 
   if (action === 'firebase-login') {
     const cleanIdToken = String(idToken || '').trim();

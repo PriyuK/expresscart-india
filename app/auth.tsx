@@ -19,6 +19,10 @@ import {
   RECAPTCHA_CONTAINER_ID,
 } from '../utils/firebasePhoneAuth';
 import {
+  isMsg91WidgetConfigured,
+  openMsg91OtpWidget,
+} from '../utils/msg91OtpWidget';
+import {
   ThemeColors,
   getThemeColors,
   FONTS,
@@ -41,6 +45,7 @@ export default function AuthScreen() {
     requestShopperOtp,
     loginWithOtp,
     loginWithFirebaseToken,
+    loginWithMsg91Token,
     loginAsStaff,
     logoutUser,
   } = useCartStore();
@@ -64,7 +69,8 @@ export default function AuthScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isSignedIn = Boolean(userProfile?.isVerified && sessionToken);
-  const usingFirebaseSms = isFirebasePhoneAuthConfigured();
+  const usingMsg91Sms = isMsg91WidgetConfigured();
+  const usingFirebaseSms = !usingMsg91Sms && isFirebasePhoneAuthConfigured();
 
   useEffect(() => {
     return () => {
@@ -91,6 +97,27 @@ export default function AuthScreen() {
 
     setErrorMsg(null);
     setIsSubmitting(true);
+
+    if (usingMsg91Sms) {
+      const widgetRes = await openMsg91OtpWidget(cleanPhone);
+      if (!widgetRes.ok || !widgetRes.accessToken) {
+        setIsSubmitting(false);
+        setErrorMsg(widgetRes.error || 'SMS OTP verification did not complete.');
+        return;
+      }
+      const loginRes = await loginWithMsg91Token(
+        name,
+        widgetRes.accessToken,
+        cleanPhone
+      );
+      setIsSubmitting(false);
+      if (!loginRes.ok) {
+        setErrorMsg(loginRes.error || 'Could not complete SMS sign in.');
+        return;
+      }
+      router.replace('/shop');
+      return;
+    }
 
     if (usingFirebaseSms) {
       const fbRes = await sendFirebasePhoneOtp(cleanPhone);
@@ -312,6 +339,8 @@ export default function AuthScreen() {
               <Text style={styles.pageBody}>
                 {authTab === 'staff'
                   ? 'Enter your Employee ID and Staff PIN assigned by your store.'
+                  : usingMsg91Sms
+                  ? 'Enter your mobile number to receive a real SMS OTP.'
                   : 'Enter your mobile number to receive a 6-digit verification OTP.'}
               </Text>
             </View>
@@ -514,13 +543,17 @@ export default function AuthScreen() {
 
                 <TouchableOpacity
                   style={styles.primaryButton}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting && !usingMsg91Sms}
                   onPress={otpSent ? handleVerifyOtp : handleRequestOtp}
                   activeOpacity={0.88}
                 >
                   <Text style={styles.primaryButtonLabel}>
                     {!otpSent
-                      ? isSubmitting
+                      ? usingMsg91Sms
+                        ? isSubmitting
+                          ? 'Opening SMS verification...'
+                          : 'Verify mobile via SMS'
+                        : isSubmitting
                         ? 'Sending code...'
                         : 'Continue'
                       : isSubmitting

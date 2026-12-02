@@ -163,6 +163,11 @@ interface CartState {
     name: string,
     idToken: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  loginWithMsg91Token: (
+    name: string,
+    accessToken: string,
+    phone?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   loginAsStaff: (params: {
     employeeId: string;
     staffPin: string;
@@ -420,6 +425,47 @@ export const useCartStore = create<CartState>()(
           return {
             ok: false,
             error: res.error || 'Could not complete Firebase phone sign in.',
+          };
+        }
+
+        setApiAuthToken(res.data.sessionToken);
+        set({
+          userProfile: { ...res.data.userProfile, role: 'SHOPPER' },
+          sessionToken: res.data.sessionToken,
+          isManager: false,
+          backendConnected: true,
+        });
+        return { ok: true };
+      },
+
+      loginWithMsg91Token: async (
+        name: string,
+        accessToken: string,
+        phone?: string
+      ) => {
+        if (!accessToken) {
+          return { ok: false, error: 'Missing MSG91 verification token.' };
+        }
+
+        const res = await callAuthApi<{
+          ok: boolean;
+          userProfile?: UserProfile;
+          sessionToken?: string;
+          error?: string;
+        }>({
+          method: 'POST',
+          body: {
+            action: 'msg91-login',
+            name: name.trim() || 'Express Shopper',
+            phone,
+            accessToken,
+          },
+        });
+
+        if (!res.ok || !res.data?.ok || !res.data.userProfile || !res.data.sessionToken) {
+          return {
+            ok: false,
+            error: res.error || 'Could not verify MSG91 OTP session.',
           };
         }
 
