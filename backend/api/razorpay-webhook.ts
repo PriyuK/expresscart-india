@@ -1,4 +1,7 @@
-import { dbRecordRazorpayPaymentEvent } from '../db/database';
+import {
+  dbRecordRazorpayPaymentEvent,
+  dbUpdateOrderRefundStatus,
+} from '../db/database';
 import {
   getRazorpayWebhookSecret,
   mapRazorpayApiError,
@@ -61,10 +64,49 @@ export default async function handler(req: any, res: any) {
   }
 
   const eventName = String(eventPayload?.event || '').trim();
+  const headerEventId = String(req.headers?.['x-razorpay-event-id'] || '').trim();
+
+  if (eventName === 'refund.processed' || eventName === 'refund.failed') {
+    const refundEntity = eventPayload?.payload?.refund?.entity;
+    const paymentId = String(refundEntity?.payment_id || '').trim();
+    const refundId = String(refundEntity?.id || '').trim();
+    const amountRupees =
+      typeof refundEntity?.amount === 'number'
+        ? Math.round(refundEntity.amount / 100)
+        : undefined;
+    const eventId = headerEventId || (refundId ? `${eventName}:${refundId}` : undefined);
+
+    if (paymentId && refundId) {
+      const nextRefundStatus = eventName === 'refund.processed' ? 'PROCESSED' : 'FAILED';
+      const updated = await dbUpdateOrderRefundStatus({
+        razorpayPaymentId: paymentId,
+        razorpayRefundId: refundId,
+        refundStatus: nextRefundStatus,
+        refundAmount: amountRupees,
+        eventEntry: {
+          event: eventName,
+          status: nextRefundStatus,
+          paymentId: refundId,
+          eventId,
+          description:
+            eventName === 'refund.processed'
+              ? `Razorpay refund ${refundId} settled`
+              : `Razorpay refund ${refundId} failed`,
+          timestamp: new Date().toISOString(),
+        },
+      });
+      return res.status(200).json({
+        ok: true,
+        event: eventName,
+        updated: Boolean(updated),
+      });
+    }
+    return res.status(200).json({ ok: true, ignored: true, event: eventName });
+  }
+
   const paymentEntity = eventPayload?.payload?.payment?.entity;
   const razorpayOrderId = String(paymentEntity?.order_id || '').trim();
   const razorpayPaymentId = String(paymentEntity?.id || '').trim();
-  const headerEventId = String(req.headers?.['x-razorpay-event-id'] || '').trim();
   const eventId =
     headerEventId ||
     (eventName && razorpayPaymentId ? `${eventName}:${razorpayPaymentId}` : undefined);

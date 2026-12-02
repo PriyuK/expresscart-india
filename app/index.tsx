@@ -38,6 +38,11 @@ import {
   calculateOfflinePromoDiscount,
 } from '../data/mockStoreCatalog';
 import {
+  getCurrentDevicePosition,
+  haversineDistanceKm,
+  formatDistanceKm,
+} from '../utils/geolocation';
+import {
   ThemeColors,
   getThemeColors,
   FONTS,
@@ -60,6 +65,10 @@ export default function LandingScreen() {
     sessionToken,
     logoutUser,
     activeStore,
+    stores,
+    storeDistancesKm,
+    nearestStoreDistanceKm,
+    gpsAutoDetected,
     setActiveStore,
     setCheckedIn,
     catalogCache,
@@ -83,8 +92,15 @@ export default function LandingScreen() {
   const [showFamilySheet, setShowFamilySheet] = useState(false);
   const [showHelpSheet, setShowHelpSheet] = useState(false);
   const [isSyncingGps, setIsSyncingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [browserOffline, setBrowserOffline] = useState(false);
+
+  useEffect(() => {
+    if (!isOfflineDeadZone) {
+      syncStoreCatalogApi().catch(() => {});
+    }
+  }, [isOfflineDeadZone, syncStoreCatalogApi]);
 
   // Mobile web viewport, overscroll background, 100dvh, and reduced-motion rules
   useEffect(() => {
@@ -162,9 +178,9 @@ export default function LandingScreen() {
     }, 0);
   }, [combinedItems, catalogCache]);
 
-  const activeStoreBranch = PILOT_STORE_BRANCHES.find(
-    (b) => b.name === activeStore
-  );
+  const branchList =
+    stores && stores.length > 0 ? stores : PILOT_STORE_BRANCHES;
+  const activeStoreBranch = branchList.find((b) => b.name === activeStore);
   const hasStoreSelected = Boolean(activeStore && activeStore.trim().length > 0);
 
   const storeHeaderLabel = hasStoreSelected
@@ -188,7 +204,7 @@ export default function LandingScreen() {
 
   const ensureStoreCheckedIn = () => {
     if (!hasStoreSelected) {
-      setActiveStore(PILOT_STORE_BRANCHES[0].name, false);
+      setActiveStore(branchList[0].name, false);
     }
     setCheckedIn(true);
   };
@@ -224,6 +240,7 @@ export default function LandingScreen() {
   };
 
   const handleSelectStore = (storeName: string) => {
+    setGpsError(null);
     setIsLoadingOffers(true);
     setActiveStore(storeName, false);
     setCheckedIn(true);
@@ -233,16 +250,48 @@ export default function LandingScreen() {
     }, 280);
   };
 
-  const handleGpsAutoDetectAndSync = () => {
+  const handleGpsAutoDetectAndSync = async () => {
+    setGpsError(null);
     setIsSyncingGps(true);
-    setIsLoadingOffers(true);
-    setTimeout(() => {
-      syncStoreCatalogApi();
-      setActiveStore(PILOT_STORE_BRANCHES[0].name, true);
+
+    const pos = await getCurrentDevicePosition();
+    if (!pos.ok) {
       setIsSyncingGps(false);
-      setShowStorePicker(false);
+      setGpsError(pos.error);
+      return;
+    }
+
+    setIsLoadingOffers(true);
+    const syncRes = await syncStoreCatalogApi({ lat: pos.lat, lng: pos.lng });
+
+    if (syncRes.ok && syncRes.matchedStore) {
+      setIsSyncingGps(false);
       setIsLoadingOffers(false);
-    }, 320);
+      setShowStorePicker(false);
+      return;
+    }
+
+    // Offline fallback: find nearest cached branch using Haversine formula
+    let nearest = branchList[0];
+    let minDist = Infinity;
+    for (const branch of branchList) {
+      const dist = haversineDistanceKm(
+        pos.lat,
+        pos.lng,
+        branch.latitude,
+        branch.longitude
+      );
+      if (dist < minDist) {
+        minDist = dist;
+        nearest = branch;
+      }
+    }
+    if (nearest) {
+      setActiveStore(nearest.name, true);
+    }
+    setIsSyncingGps(false);
+    setIsLoadingOffers(false);
+    setShowStorePicker(false);
   };
 
   return (
@@ -251,7 +300,10 @@ export default function LandingScreen() {
       <View style={styles.headerStrip}>
         <TouchableOpacity
           style={styles.headerStoreButton}
-          onPress={() => setShowStorePicker(true)}
+          onPress={() => {
+            setGpsError(null);
+            setShowStorePicker(true);
+          }}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel="Select store branch"
@@ -278,7 +330,9 @@ export default function LandingScreen() {
               {isOffline
                 ? 'Offline mode. Scans still work.'
                 : hasStoreSelected
-                ? 'Checked in · Works without signal'
+                ? gpsAutoDetected && nearestStoreDistanceKm != null
+                  ? `${formatDistanceKm(nearestStoreDistanceKm)} · Works without signal`
+                  : 'Checked in · Works without signal'
                 : 'Select a store to start'}
             </Text>
           </View>
@@ -597,6 +651,7 @@ export default function LandingScreen() {
             <TouchableOpacity
               style={styles.locationDetectTile}
               onPress={handleGpsAutoDetectAndSync}
+              disabled={isSyncingGps}
               activeOpacity={0.75}
             >
               <Navigation
@@ -606,49 +661,59 @@ export default function LandingScreen() {
               />
               <Text style={styles.locationDetectText}>
                 {isSyncingGps
-                  ? 'Finding nearest store...'
+                  ? 'Reading GPS & finding nearest store...'
                   : 'Use current location'}
               </Text>
             </TouchableOpacity>
 
-            <View style={styles.modalListGroup}>
-              {PILOT_STORE_BRANCHES.map((branch, idx) => {
-                const selected = branch.name === activeStore;
-                return (
-                  <TouchableOpacity
-                    key={branch.id}
-                    style={[
-                      styles.modalListRow,
-                      idx > 0 && styles.modalListRowDivider,
-                    ]}
-                    onPress={() => handleSelectStore(branch.name)}
-                    activeOpacity={0.7}
-                  >
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text
-                        style={[
-                          styles.modalListRowTitle,
-                          selected && styles.modalListRowTitleSelected,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {formatCleanStoreName(branch.shortName, branch.name)}
-                      </Text>
-                      <Text style={styles.modalListRowSub} numberOfLines={1}>
-                        {branch.city}
-                      </Text>
-                    </View>
-                    {selected && (
-                      <Check
-                        size={ICON.size}
-                        color={COLORS.accent}
-                        strokeWidth={ICON.strokeWidth}
-                      />
-                    )}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            {gpsError && (
+              <Text style={styles.gpsErrorText}>{gpsError}</Text>
+            )}
+
+            <ScrollView style={{ maxHeight: 280 }} showsVerticalScrollIndicator={false}>
+              <View style={styles.modalListGroup}>
+                {branchList.map((branch, idx) => {
+                  const selected = branch.name === activeStore;
+                  const distKm = storeDistancesKm?.[branch.id];
+                  return (
+                    <TouchableOpacity
+                      key={branch.id}
+                      style={[
+                        styles.modalListRow,
+                        idx > 0 && styles.modalListRowDivider,
+                      ]}
+                      onPress={() => handleSelectStore(branch.name)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={[
+                            styles.modalListRowTitle,
+                            selected && styles.modalListRowTitleSelected,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {formatCleanStoreName(branch.shortName, branch.name)}
+                        </Text>
+                        <Text style={styles.modalListRowSub} numberOfLines={1}>
+                          {branch.city}
+                          {typeof distKm === 'number'
+                            ? ` · ${formatDistanceKm(distKm)}`
+                            : ''}
+                        </Text>
+                      </View>
+                      {selected && (
+                        <Check
+                          size={ICON.size}
+                          color={COLORS.accent}
+                          strokeWidth={ICON.strokeWidth}
+                        />
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
 
             {hasStoreSelected && (
               <TouchableOpacity
@@ -1493,7 +1558,14 @@ const createStyles = (COLORS: ThemeColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: SPACING.sm,
-      marginBottom: SPACING.md,
+      marginBottom: SPACING.xs,
+    },
+    gpsErrorText: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.captionSize,
+      fontWeight: TYPOGRAPHY.weightRegular,
+      color: COLORS.danger,
+      marginBottom: SPACING.sm,
     },
     locationDetectText: {
       fontFamily: FONTS.sans,

@@ -1,10 +1,88 @@
 import {
   dbGetCatalogAndStores,
   dbUpsertProduct,
+  dbBulkUpsertProducts,
+  dbDeleteProduct,
+  dbUpsertStore,
 } from '../db/database';
-import { BackendCatalogItem } from '../db/seedData';
+import {
+  BackendCatalogItem,
+  BackendStoreBranch,
+  OfferType,
+} from '../db/seedData';
 import { fetchOpenSourceDummyProducts } from '../lib/openSourceCatalog';
 import { requireStaffSession } from '../lib/auth';
+
+const VALID_OFFER_TYPES = new Set<OfferType>([
+  'NONE',
+  'BOGO',
+  'BUY_2_EXTRA_10_OFF',
+  'BUY_3_GET_15_OFF',
+]);
+
+const VALID_GST_SLABS = new Set([0, 5, 12, 18, 28]);
+
+const OFFER_TAG_MAP: Record<OfferType, string | undefined> = {
+  NONE: undefined,
+  BOGO: 'Buy 1 Get 1 Free',
+  BUY_2_EXTRA_10_OFF: 'Buy 2+ get extra 10% off',
+  BUY_3_GET_15_OFF: 'Buy 3+ get ₹15 off',
+};
+
+function normalizeCatalogProduct(product: any): BackendCatalogItem | null {
+  const cleanBarcode = String(product?.barcode || '').trim();
+  const cleanName = String(product?.name || '').trim();
+  if (!cleanBarcode || !cleanName) return null;
+
+  const mrp = Math.max(1, Math.round(Number(product.mrp) || 100));
+  const storePrice = Math.min(
+    mrp,
+    Math.max(1, Math.round(Number(product.storePrice) || mrp))
+  );
+  const weightGrams = Math.max(1, Math.round(Number(product.weightGrams) || 250));
+  const rawOffer = String(product.offerType || 'NONE').trim() as OfferType;
+  const offerType: OfferType = VALID_OFFER_TYPES.has(rawOffer) ? rawOffer : 'NONE';
+  const rawGst = Number(product.gstPercent);
+  const gstPercent = VALID_GST_SLABS.has(rawGst) ? rawGst : 12;
+
+  return {
+    barcode: cleanBarcode,
+    name: cleanName,
+    brand: String(product.brand || 'Store Brand').trim(),
+    unit: String(product.unit || `${weightGrams} g`).trim(),
+    category: String(product.category || 'Staples & Grains').trim(),
+    mrp,
+    storePrice,
+    weightGrams,
+    emoji:
+      String(product.brand || cleanName || 'SK')
+        .replace(/[^a-zA-Z0-9]/g, '')
+        .slice(0, 2)
+        .toUpperCase() || 'SK',
+    bgColor: product.bgColor || '#F4F4F5',
+    accentColor: product.accentColor || '#18181B',
+    aisle: String(product.aisle || 'Aisle 01').trim(),
+    gstPercent,
+    offerType,
+    offerTag: product.offerTag || OFFER_TAG_MAP[offerType],
+    packageColorHex: product.packageColorHex || '#10B981',
+    packageColorName: String(
+      product.packageColorName || 'Standard Retail Pack'
+    ).trim(),
+    isQuickTest: Boolean(product.isQuickTest),
+    isHighValueAudit: storePrice >= 300,
+  };
+}
+
+function buildStoreSlugId(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  const suffix = Math.floor(1000 + Math.random() * 9000);
+  return `store-${slug || 'branch'}-${suffix}`;
+}
 
 function haversineDistanceKm(
   lat1: number,
@@ -49,9 +127,7 @@ export default async function handler(req: any, res: any) {
         source === 'openfoodfacts' ? 'openfoodfacts' : 'dummyjson';
       try {
         const imported = await fetchOpenSourceDummyProducts(resolvedSource);
-        for (const item of imported) {
-          await dbUpsertProduct(item);
-        }
+        await dbBulkUpsertProducts(imported, false);
         const { products } = await dbGetCatalogAndStores();
         return res.status(200).json({
           ok: true,
@@ -68,50 +144,119 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    if (action === 'upsert-product' && product && product.barcode) {
-      const cleanBarcode = String(product.barcode).trim();
-      const mrp = Math.max(1, Number(product.mrp) || 100);
-      const storePrice = Math.min(
-        mrp,
-        Math.max(1, Number(product.storePrice) || mrp)
+    if (action === 'bulk-upsert-products') {
+      if (!Array.isArray(body.products)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'products array is required',
+        });
+      }
+      if (body.products.length > 1000) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Maximum 1000 items allowed per CSV import.',
+        });
+      }
+      const validItems: BackendCatalogItem[] = [];
+      let skippedCount = 0;
+      for (const rawItem of body.products) {
+        const normalized = normalizeCatalogProduct(rawItem);
+        if (normalized) {
+          validItems.push(normalized);
+        } else {
+          skippedCount += 1;
+        }
+      }
+      if (validItems.length === 0) {
+        return res.status(400).json({
+          ok: false,
+          error: 'No valid products found (each row needs a barcode and name).',
+        });
+      }
+      const importedCount = await dbBulkUpsertProducts(
+        validItems,
+        Boolean(body.replaceAll)
       );
-      const weightGrams = Math.max(1, Number(product.weightGrams) || 250);
-      const offerType = product.offerType || 'NONE';
-      const offerTagMap: Record<string, string | undefined> = {
-        NONE: undefined,
-        BOGO: 'Buy 1 Get 1 Free',
-        BUY_2_EXTRA_10_OFF: 'Buy 2+ get extra 10% off',
-        BUY_3_GET_15_OFF: 'Buy 3+ get 15% off',
-      };
+      const { products } = await dbGetCatalogAndStores();
+      return res.status(200).json({
+        ok: true,
+        importedCount,
+        skippedCount,
+        skuCount: products.length,
+        catalog: products,
+      });
+    }
 
-      const itemToSave: BackendCatalogItem = {
-        barcode: cleanBarcode,
-        name: String(product.name || 'New Store Product').trim(),
-        brand: String(product.brand || 'Store Brand').trim(),
-        unit: String(product.unit || `${weightGrams} g`).trim(),
-        category: String(product.category || 'Staples & Grains').trim(),
-        mrp,
-        storePrice,
-        weightGrams,
-        emoji:
-          String(product.brand || product.name || 'SK')
-            .replace(/[^a-zA-Z0-9]/g, '')
-            .slice(0, 2)
-            .toUpperCase() || 'SK',
-        bgColor: product.bgColor || '#F4F4F5',
-        accentColor: product.accentColor || '#18181B',
-        aisle: String(product.aisle || 'Aisle 01').trim(),
-        gstPercent: Number(product.gstPercent ?? 12),
-        offerType,
-        offerTag: product.offerTag || offerTagMap[offerType],
-        packageColorHex: product.packageColorHex || '#10B981',
-        packageColorName: String(
-          product.packageColorName || 'Standard Retail Pack'
-        ).trim(),
-        isQuickTest: Boolean(product.isQuickTest),
-        isHighValueAudit: storePrice >= 300,
-      };
+    if (action === 'delete-product') {
+      const barcode = String(body.barcode || '').trim();
+      if (!barcode) {
+        return res.status(400).json({ ok: false, error: 'Barcode is required' });
+      }
+      await dbDeleteProduct(barcode);
+      const { products } = await dbGetCatalogAndStores();
+      return res.status(200).json({
+        ok: true,
+        skuCount: products.length,
+        catalog: products,
+      });
+    }
 
+    if (action === 'upsert-store' && body.store) {
+      const rawStore = body.store;
+      const cleanName = String(rawStore.name || '').trim();
+      const cleanCity = String(rawStore.city || '').trim();
+      const latitude = Number(rawStore.latitude);
+      const longitude = Number(rawStore.longitude);
+      if (!cleanName || !cleanCity) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Store name and city are required.',
+        });
+      }
+      if (
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Valid store latitude and longitude are required.',
+        });
+      }
+      const storeToSave: BackendStoreBranch = {
+        id: String(rawStore.id || '').trim() || buildStoreSlugId(cleanName),
+        name: cleanName,
+        shortName: String(rawStore.shortName || cleanName).trim(),
+        chain: String(rawStore.chain || 'Express Mart').trim(),
+        city: cleanCity,
+        lane: String(rawStore.lane || 'Express Gate A').trim(),
+        latitude,
+        longitude,
+        catalogVersion:
+          String(rawStore.catalogVersion || '').trim() ||
+          `v${new Date().toISOString().slice(0, 10)}`,
+        catalogSizeKb: Math.max(1, Number(rawStore.catalogSizeKb) || 412),
+      };
+      const savedStore = await dbUpsertStore(storeToSave);
+      const { stores } = await dbGetCatalogAndStores();
+      return res.status(200).json({
+        ok: true,
+        store: savedStore,
+        allStores: stores,
+      });
+    }
+
+    if (action === 'upsert-product' && product) {
+      const itemToSave = normalizeCatalogProduct(product);
+      if (!itemToSave) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Barcode and product name are required.',
+        });
+      }
       const savedProduct = await dbUpsertProduct(itemToSave);
       const { products } = await dbGetCatalogAndStores();
       return res.status(200).json({
@@ -129,9 +274,7 @@ export default async function handler(req: any, res: any) {
   if (products.length === 0) {
     try {
       const imported = await fetchOpenSourceDummyProducts('dummyjson');
-      for (const item of imported) {
-        await dbUpsertProduct(item);
-      }
+      await dbBulkUpsertProducts(imported, false);
       const refreshed = await dbGetCatalogAndStores();
       products = refreshed.products;
     } catch {
@@ -141,23 +284,30 @@ export default async function handler(req: any, res: any) {
   const { store, lat, lng } = req.query || {};
 
   let matchedStore = stores[0];
+  let matchedDistanceKm: number | undefined;
+  let allStoresWithDistance: Array<BackendStoreBranch & { distanceKm?: number }> = stores;
 
-  if (lat && lng) {
+  if (lat !== undefined && lng !== undefined && String(lat) !== '' && String(lng) !== '') {
     const userLat = parseFloat(String(lat));
     const userLng = parseFloat(String(lng));
-    if (!isNaN(userLat) && !isNaN(userLng)) {
-      let minDist = Infinity;
-      for (const branch of stores) {
-        const d = haversineDistanceKm(
-          userLat,
-          userLng,
-          branch.latitude,
-          branch.longitude
-        );
-        if (d < minDist) {
-          minDist = d;
-          matchedStore = branch;
-        }
+    if (!Number.isNaN(userLat) && !Number.isNaN(userLng)) {
+      allStoresWithDistance = stores
+        .map((branch) => ({
+          ...branch,
+          distanceKm:
+            Math.round(
+              haversineDistanceKm(
+                userLat,
+                userLng,
+                branch.latitude,
+                branch.longitude
+              ) * 100
+            ) / 100,
+        }))
+        .sort((a, b) => a.distanceKm - b.distanceKm);
+      if (allStoresWithDistance.length > 0) {
+        matchedStore = allStoresWithDistance[0];
+        matchedDistanceKm = allStoresWithDistance[0].distanceKm;
       }
     }
   } else if (store) {
@@ -172,7 +322,8 @@ export default async function handler(req: any, res: any) {
     dbSource: source,
     syncedAt: new Date().toISOString(),
     store: matchedStore,
-    allStores: stores,
+    matchedDistanceKm,
+    allStores: allStoresWithDistance,
     skuCount: products.length,
     catalog: products,
   });

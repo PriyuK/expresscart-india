@@ -27,7 +27,7 @@ export interface BackendStoreBranch {
   id: string;
   name: string;
   shortName: string;
-  chain: 'DMart' | 'Reliance Smart';
+  chain: string;
   city: string;
   lane: string;
   latitude: number;

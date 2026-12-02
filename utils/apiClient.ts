@@ -136,6 +136,32 @@ async function fetchJsonWithOrigins<T = any>(
  * Supports a dedicated deployed Backend URL via `EXPO_PUBLIC_BACKEND_URL`, same-origin Vercel `/api/*`,
  * or local dev server (`localhost:4000`), and cleanly falls back to offline cache inside store dead-zones.
  */
+export async function callBackendApiWithResult<T = any>(
+  endpoint: '/api/catalog' | '/api/auth' | '/api/family' | '/api/orders' | '/api/health',
+  options?: {
+    method?: 'GET' | 'POST';
+    query?: Record<string, string | number | undefined>;
+    body?: Record<string, any>;
+    isOfflineDeadZone?: boolean;
+  }
+): Promise<ApiResult<T>> {
+  if (options?.isOfflineDeadZone) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'Offline mode is active. Connect to the network and try again.',
+    };
+  }
+
+  return fetchJsonWithOrigins<T>(endpoint, {
+    method: options?.method,
+    query: options?.query,
+    body: options?.body,
+    localTimeoutMs: 5000,
+    remoteTimeoutMs: 12000,
+  });
+}
+
 export async function callBackendApi<T = any>(
   endpoint: '/api/catalog' | '/api/auth' | '/api/family' | '/api/orders' | '/api/health',
   options?: {

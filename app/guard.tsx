@@ -22,6 +22,9 @@ import {
   X,
   Lock,
   ShieldAlert,
+  Upload,
+  Store,
+  Navigation,
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
 import { useCartStore, ExitPassPayload, CartItem } from '../store/useCartStore';
@@ -29,9 +32,17 @@ import {
   CATALOG_BY_BARCODE,
   CatalogItem,
   OfferType,
+  PILOT_STORE_BRANCHES,
   STORE_CATEGORIES,
+  StoreBranch,
 } from '../data/mockStoreCatalog';
 import { callBackendApi } from '../utils/apiClient';
+import {
+  parsePosCatalogCsv,
+  SAMPLE_POS_CSV_TEMPLATE,
+  downloadSamplePosCsv,
+} from '../utils/csvCatalog';
+import { getCurrentDevicePosition } from '../utils/geolocation';
 import {
   ThemeColors,
   getThemeColors,
@@ -90,7 +101,7 @@ const COUNTER_RESOLUTION_OPTIONS: {
 }[] = [
     { id: 'COUNTER_HANDOFF_PAID', label: 'Counter handoff paid' },
     { id: 'COUNTER_ADDON_PAID', label: 'Add-on paid at counter' },
-    { id: 'COUNTER_FULL_REBILL_REFUND', label: 'Full re-bill (refund app)' },
+    { id: 'COUNTER_FULL_REBILL_REFUND', label: 'Full re-bill (Razorpay refund)' },
   ];
 
 function playGuardAlertTone(kind: 'clean' | 'high_risk') {
@@ -169,8 +180,12 @@ export default function GuardAuditScreen() {
     sessionToken,
     logoutUser,
     catalogCache,
+    stores,
     syncStoreCatalogApi,
     upsertCatalogProduct,
+    bulkImportCsvProducts,
+    deleteCatalogProduct,
+    upsertStoreBranch,
     lastExitPass,
     orderHistory,
     fetchOrderHistory,
@@ -191,6 +206,8 @@ export default function GuardAuditScreen() {
   const [orderLookupInput, setOrderLookupInput] = useState('');
   const [measuredWeightInput, setMeasuredWeightInput] = useState('');
   const [physicalBillInput, setPhysicalBillInput] = useState('');
+  const [counterClearLoading, setCounterClearLoading] = useState(false);
+  const [counterClearError, setCounterClearError] = useState<string | null>(null);
   const [counterResolutionMode, setCounterResolutionMode] = useState<
     | 'COUNTER_HANDOFF_PAID'
     | 'COUNTER_ADDON_PAID'
@@ -222,6 +239,25 @@ export default function GuardAuditScreen() {
   const [formAisle, setFormAisle] = useState('');
   const [formOfferType, setFormOfferType] = useState<OfferType>('NONE');
   const [invFeedback, setInvFeedback] = useState<string | null>(null);
+
+  const [showCsvModal, setShowCsvModal] = useState(false);
+  const [csvText, setCsvText] = useState(SAMPLE_POS_CSV_TEMPLATE);
+  const [csvReplaceAll, setCsvReplaceAll] = useState(false);
+  const [csvImporting, setCsvImporting] = useState(false);
+  const [csvError, setCsvError] = useState<string | null>(null);
+
+  const [showStoresModal, setShowStoresModal] = useState(false);
+  const [editingStore, setEditingStore] = useState<StoreBranch | null>(null);
+  const [storeNameInput, setStoreNameInput] = useState('');
+  const [storeShortInput, setStoreShortInput] = useState('');
+  const [storeChainInput, setStoreChainInput] = useState('Express Mart');
+  const [storeCityInput, setStoreCityInput] = useState('');
+  const [storeLaneInput, setStoreLaneInput] = useState('Express Gate A');
+  const [storeLatInput, setStoreLatInput] = useState('');
+  const [storeLngInput, setStoreLngInput] = useState('');
+  const [storeSaving, setStoreSaving] = useState(false);
+  const [storeGpsLoading, setStoreGpsLoading] = useState(false);
+  const [storeError, setStoreError] = useState<string | null>(null);
 
   const isStaff = userProfile?.role === 'STORE_STAFF' && Boolean(sessionToken);
 
@@ -268,6 +304,7 @@ export default function GuardAuditScreen() {
     setScannedPass(pass);
     setGateApproved(Boolean(pass.exitVerified));
     setScanError(null);
+    setCounterClearError(null);
     setReverseScanResult(null);
     setMeasuredWeightInput(String(pass.cartWeightGrams || 0));
     setPhysicalBillInput(pass.physicalBillRef || '');
@@ -546,6 +583,131 @@ export default function GuardAuditScreen() {
     setShowProductModal(false);
     setInvFeedback(`Saved ${saved.name} (₹${saved.storePrice})`);
   };
+
+  const handleDeleteProduct = async () => {
+    if (!editingProduct) return;
+    const res = await deleteCatalogProduct(editingProduct.barcode);
+    if (res.ok) {
+      setShowProductModal(false);
+      setInvFeedback(`Removed ${editingProduct.name} from store catalog`);
+    }
+  };
+
+  const parsedCsvPreview = useMemo(() => parsePosCatalogCsv(csvText), [csvText]);
+
+  const handlePickCsvFile = () => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.csv,text/csv,text/plain';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setCsvText(reader.result);
+          setCsvError(null);
+        }
+      };
+      reader.readAsText(file);
+    };
+    input.click();
+  };
+
+  const handleImportCsvCatalog = async () => {
+    setCsvError(null);
+    if (parsedCsvPreview.error || parsedCsvPreview.items.length === 0) {
+      setCsvError(parsedCsvPreview.error || 'No valid items found in CSV.');
+      return;
+    }
+    setCsvImporting(true);
+    const res = await bulkImportCsvProducts(parsedCsvPreview.items, csvReplaceAll);
+    setCsvImporting(false);
+    if (!res.ok) {
+      setCsvError(res.error || 'CSV import failed.');
+      return;
+    }
+    setShowCsvModal(false);
+    setInvFeedback(
+      `Imported ${res.importedCount} items from POS CSV${
+        res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''
+      }`
+    );
+  };
+
+  const resetStoreForm = (branch?: StoreBranch | null) => {
+    setStoreError(null);
+    if (branch) {
+      setEditingStore(branch);
+      setStoreNameInput(branch.name);
+      setStoreShortInput(branch.shortName);
+      setStoreChainInput(branch.chain);
+      setStoreCityInput(branch.city);
+      setStoreLaneInput(branch.lane);
+      setStoreLatInput(String(branch.latitude));
+      setStoreLngInput(String(branch.longitude));
+    } else {
+      setEditingStore(null);
+      setStoreNameInput('');
+      setStoreShortInput('');
+      setStoreChainInput('Express Mart');
+      setStoreCityInput('');
+      setStoreLaneInput('Express Gate A');
+      setStoreLatInput('');
+      setStoreLngInput('');
+    }
+  };
+
+  const handleCaptureStoreGps = async () => {
+    setStoreError(null);
+    setStoreGpsLoading(true);
+    const pos = await getCurrentDevicePosition();
+    setStoreGpsLoading(false);
+    if (!pos.ok) {
+      setStoreError(pos.error);
+      return;
+    }
+    setStoreLatInput(pos.lat.toFixed(6));
+    setStoreLngInput(pos.lng.toFixed(6));
+  };
+
+  const handleSaveStoreBranch = async () => {
+    setStoreError(null);
+    const cleanName = storeNameInput.trim();
+    const cleanCity = storeCityInput.trim();
+    const lat = parseFloat(storeLatInput);
+    const lng = parseFloat(storeLngInput);
+    if (!cleanName || !cleanCity) {
+      setStoreError('Enter store name and city/address.');
+      return;
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setStoreError('Enter valid latitude and longitude (or tap Use current GPS).');
+      return;
+    }
+    setStoreSaving(true);
+    const res = await upsertStoreBranch({
+      id: editingStore?.id,
+      name: cleanName,
+      shortName: storeShortInput.trim() || cleanName,
+      chain: storeChainInput.trim() || 'Express Mart',
+      city: cleanCity,
+      lane: storeLaneInput.trim() || 'Express Gate A',
+      latitude: lat,
+      longitude: lng,
+    });
+    setStoreSaving(false);
+    if (!res.ok) {
+      setStoreError(res.error || 'Could not save store branch.');
+      return;
+    }
+    resetStoreForm(null);
+    setInvFeedback(`Saved store branch: ${res.store?.shortName || cleanName}`);
+  };
+
+  const branchList =
+    stores && stores.length > 0 ? stores : PILOT_STORE_BRANCHES;
 
   const filteredInventory = useMemo(() => {
     const q = invSearch.trim().toLowerCase();
@@ -1166,38 +1328,44 @@ export default function GuardAuditScreen() {
                 <TouchableOpacity
                   style={[styles.secondaryOutlineBtn, styles.accentFillBtn]}
                   activeOpacity={0.85}
+                  disabled={counterClearLoading}
                   onPress={async () => {
                     const billRef =
                       physicalBillInput.trim() ||
                       `POS-${Date.now().toString().slice(-4)}`;
                     setPhysicalBillInput(billRef);
-                    setGateApproved(true);
-                    setScannedPass((prev) =>
-                      prev
-                        ? {
-                          ...prev,
-                          exitVerified: true,
-                          requiresCounterCheckout: true,
-                          verificationMode: 'PHYSICAL_COUNTER_BILL',
-                          counterStatus: 'CLEARED_PHYSICAL_BILL',
-                          physicalBillRef: billRef,
-                          counterResolutionType: counterResolutionMode,
-                        }
-                        : prev
-                    );
-                    await verifyOrderWithPhysicalBill({
+                    setCounterClearError(null);
+                    setCounterClearLoading(true);
+                    const res = await verifyOrderWithPhysicalBill({
                       orderId: scannedPass.orderId,
                       physicalBillRef: billRef,
                       resolutionType: counterResolutionMode,
                       staffId: userProfile?.employeeId,
                     });
+                    setCounterClearLoading(false);
+                    if (!res.ok || !res.exitPass) {
+                      setCounterClearError(
+                        res.error || 'Could not clear order or issue refund.'
+                      );
+                      return;
+                    }
+                    setGateApproved(true);
+                    setScannedPass(res.exitPass);
                   }}
                 >
                   <Text style={styles.accentFillBtnText}>
-                    Clear via physical bill
+                    {counterClearLoading
+                      ? counterResolutionMode === 'COUNTER_FULL_REBILL_REFUND'
+                        ? 'Issuing refund...'
+                        : 'Clearing...'
+                      : 'Clear via physical bill'}
                   </Text>
                 </TouchableOpacity>
               </View>
+
+              {counterClearError && (
+                <Text style={styles.errorText}>{counterClearError}</Text>
+              )}
 
               {scannedPass.counterStatus === 'SENT_TO_COUNTER' &&
                 !scannedPass.exitVerified && (
@@ -1217,6 +1385,20 @@ export default function GuardAuditScreen() {
                   <Text style={styles.resultDetail}>
                     Mode: {scannedPass.counterResolutionType}
                   </Text>
+                  {scannedPass.razorpayRefundId ? (
+                    <Text style={[styles.resultDetail, { marginTop: 4 }]}>
+                      Razorpay refund{' '}
+                      {scannedPass.refundStatus === 'PROCESSED'
+                        ? 'processed'
+                        : 'initiated'}{' '}
+                      · ₹{scannedPass.refundAmount ?? scannedPass.totalPrice} (
+                      {scannedPass.razorpayRefundId})
+                    </Text>
+                  ) : scannedPass.refundStatus === 'NOT_APPLICABLE' ? (
+                    <Text style={[styles.resultDetail, { marginTop: 4 }]}>
+                      Counter order cleared · No online payment to refund
+                    </Text>
+                  ) : null}
                 </View>
               )}
             </View>
@@ -1329,13 +1511,49 @@ export default function GuardAuditScreen() {
           contentContainerStyle={styles.panelSection}
           showsVerticalScrollIndicator={false}
         >
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={() => openEditModal()}
-            activeOpacity={0.88}
-          >
-            <Text style={styles.primaryButtonLabel}>Add new item</Text>
-          </TouchableOpacity>
+          <View style={styles.inventoryActionsRow}>
+            <TouchableOpacity
+              style={[styles.primaryButton, { flex: 1 }]}
+              onPress={() => openEditModal()}
+              activeOpacity={0.88}
+            >
+              <Text style={styles.primaryButtonLabel}>Add item</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.inventorySecondaryBtn}
+              onPress={() => {
+                setCsvError(null);
+                setShowCsvModal(true);
+              }}
+              activeOpacity={0.82}
+            >
+              <Upload
+                size={16}
+                color={COLORS.accent}
+                strokeWidth={ICON.strokeWidth}
+              />
+              <Text style={styles.inventorySecondaryBtnText}>POS CSV</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.inventorySecondaryBtn}
+              onPress={() => {
+                resetStoreForm(null);
+                setShowStoresModal(true);
+              }}
+              activeOpacity={0.82}
+            >
+              <Store
+                size={16}
+                color={COLORS.textPrimary}
+                strokeWidth={ICON.strokeWidth}
+              />
+              <Text style={styles.inventorySecondaryBtnText}>
+                Stores ({branchList.length})
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           {invFeedback && (
             <View style={styles.feedbackBar}>
@@ -1614,6 +1832,331 @@ export default function GuardAuditScreen() {
                 >
                   <Text style={styles.primaryButtonLabel}>Save item</Text>
                 </TouchableOpacity>
+
+                {editingProduct && (
+                  <TouchableOpacity
+                    style={styles.secondaryLink}
+                    onPress={handleDeleteProduct}
+                    activeOpacity={0.75}
+                  >
+                    <Text
+                      style={[
+                        styles.secondaryLinkText,
+                        { color: COLORS.danger },
+                      ]}
+                    >
+                      Delete item
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Import POS CSV Modal */}
+      <Modal
+        visible={showCsvModal}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowCsvModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Import POS CSV</Text>
+              <TouchableOpacity
+                style={styles.signOutTouch}
+                onPress={() => setShowCsvModal(false)}
+              >
+                <X
+                  size={ICON.size}
+                  color={COLORS.textSecondary}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={styles.formList}>
+                <Text style={styles.queueSubText}>
+                  Upload or paste your mart POS export CSV (`barcode`, `name`,
+                  `mrp`, `store_price`, `weight_grams`, `gst_percent`).
+                </Text>
+
+                <View style={styles.twoColRow}>
+                  {Platform.OS === 'web' && (
+                    <TouchableOpacity
+                      style={styles.secondaryOutlineBtn}
+                      onPress={handlePickCsvFile}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.secondaryOutlineBtnText}>
+                        Choose .csv file
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={styles.secondaryOutlineBtn}
+                    onPress={() => {
+                      setCsvText(SAMPLE_POS_CSV_TEMPLATE);
+                      if (Platform.OS === 'web') {
+                        downloadSamplePosCsv();
+                      }
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.secondaryOutlineBtnText}>
+                      {Platform.OS === 'web' ? 'Sample CSV' : 'Load sample CSV'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TextInput
+                  style={styles.csvTextArea}
+                  value={csvText}
+                  onChangeText={(t) => {
+                    setCsvText(t);
+                    setCsvError(null);
+                  }}
+                  multiline
+                  numberOfLines={7}
+                  placeholder="barcode,name,brand,unit,category,mrp,store_price,weight_grams,aisle,gst_percent,offer_type"
+                  placeholderTextColor={COLORS.textSecondary}
+                />
+
+                <View style={styles.twoColRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.choiceChip,
+                      { flex: 1 },
+                      !csvReplaceAll && styles.choiceChipActive,
+                    ]}
+                    onPress={() => setCsvReplaceAll(false)}
+                  >
+                    <Text
+                      style={[
+                        styles.choiceChipText,
+                        !csvReplaceAll && styles.choiceChipTextActive,
+                      ]}
+                    >
+                      Merge with catalog
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.choiceChip,
+                      { flex: 1 },
+                      csvReplaceAll && styles.choiceChipActive,
+                    ]}
+                    onPress={() => setCsvReplaceAll(true)}
+                  >
+                    <Text
+                      style={[
+                        styles.choiceChipText,
+                        csvReplaceAll && styles.choiceChipTextActive,
+                      ]}
+                    >
+                      Replace all items
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={styles.queueSubText}>
+                  {parsedCsvPreview.items.length > 0
+                    ? `${parsedCsvPreview.items.length} valid item${
+                        parsedCsvPreview.items.length === 1 ? '' : 's'
+                      } ready${
+                        parsedCsvPreview.skippedRows > 0
+                          ? ` · ${parsedCsvPreview.skippedRows} skipped`
+                          : ''
+                      }`
+                    : parsedCsvPreview.error || 'No valid rows yet'}
+                </Text>
+
+                {csvError && <Text style={styles.errorText}>{csvError}</Text>}
+
+                <TouchableOpacity
+                  style={styles.primaryButton}
+                  disabled={csvImporting}
+                  onPress={handleImportCsvCatalog}
+                  activeOpacity={0.88}
+                >
+                  <Text style={styles.primaryButtonLabel}>
+                    {csvImporting
+                      ? 'Importing catalog...'
+                      : `Import ${parsedCsvPreview.items.length || 0} items`}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Store Branches Modal */}
+      <Modal
+        visible={showStoresModal}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowStoresModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Store branches</Text>
+              <TouchableOpacity
+                style={styles.signOutTouch}
+                onPress={() => setShowStoresModal(false)}
+              >
+                <X
+                  size={ICON.size}
+                  color={COLORS.textSecondary}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={styles.formList}>
+                <View style={styles.queueList}>
+                  {branchList.map((branch) => (
+                    <TouchableOpacity
+                      key={branch.id}
+                      style={styles.queueOrderCard}
+                      onPress={() => resetStoreForm(branch)}
+                      activeOpacity={0.78}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.checkItemName} numberOfLines={1}>
+                          {branch.shortName || branch.name}
+                        </Text>
+                        <Text style={styles.queueSubText} numberOfLines={1}>
+                          {branch.city} · {branch.latitude.toFixed(4)},{' '}
+                          {branch.longitude.toFixed(4)}
+                        </Text>
+                      </View>
+                      <Text style={styles.editLinkText}>Edit</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={{ gap: SPACING.sm, marginTop: SPACING.xs }}>
+                  <View style={styles.queueTopRow}>
+                    <Text style={styles.sectionTitle}>
+                      {editingStore ? 'Edit branch' : 'Add new branch'}
+                    </Text>
+                    {editingStore && (
+                      <TouchableOpacity onPress={() => resetStoreForm(null)}>
+                        <Text style={styles.editLinkText}>New</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  <TextInput
+                    style={styles.lookupInput}
+                    value={storeNameInput}
+                    onChangeText={setStoreNameInput}
+                    placeholder="Full store name (e.g. FreshMart Banjara Hills)"
+                    placeholderTextColor={COLORS.textSecondary}
+                  />
+                  <View style={styles.twoColRow}>
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={storeShortInput}
+                      onChangeText={setStoreShortInput}
+                      placeholder="Short label"
+                      placeholderTextColor={COLORS.textSecondary}
+                    />
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={storeChainInput}
+                      onChangeText={setStoreChainInput}
+                      placeholder="Chain name"
+                      placeholderTextColor={COLORS.textSecondary}
+                    />
+                  </View>
+                  <View style={styles.twoColRow}>
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={storeCityInput}
+                      onChangeText={setStoreCityInput}
+                      placeholder="City / Area"
+                      placeholderTextColor={COLORS.textSecondary}
+                    />
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={storeLaneInput}
+                      onChangeText={setStoreLaneInput}
+                      placeholder="Exit lane"
+                      placeholderTextColor={COLORS.textSecondary}
+                    />
+                  </View>
+                  <View style={styles.twoColRow}>
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={storeLatInput}
+                      onChangeText={setStoreLatInput}
+                      placeholder="Latitude (e.g. 19.0760)"
+                      placeholderTextColor={COLORS.textSecondary}
+                      keyboardType="numeric"
+                    />
+                    <TextInput
+                      style={styles.lookupInput}
+                      value={storeLngInput}
+                      onChangeText={setStoreLngInput}
+                      placeholder="Longitude (e.g. 72.8777)"
+                      placeholderTextColor={COLORS.textSecondary}
+                      keyboardType="numeric"
+                    />
+                  </View>
+
+                  <TouchableOpacity
+                    style={styles.secondaryOutlineBtn}
+                    disabled={storeGpsLoading}
+                    onPress={handleCaptureStoreGps}
+                    activeOpacity={0.85}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <Navigation
+                        size={14}
+                        color={COLORS.accent}
+                        strokeWidth={ICON.strokeWidth}
+                      />
+                      <Text style={styles.secondaryOutlineBtnText}>
+                        {storeGpsLoading
+                          ? 'Reading device GPS...'
+                          : 'Use current GPS for this store'}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+
+                  {storeError && (
+                    <Text style={styles.errorText}>{storeError}</Text>
+                  )}
+
+                  <TouchableOpacity
+                    style={styles.primaryButton}
+                    disabled={storeSaving}
+                    onPress={handleSaveStoreBranch}
+                    activeOpacity={0.88}
+                  >
+                    <Text style={styles.primaryButtonLabel}>
+                      {storeSaving
+                        ? 'Saving store...'
+                        : editingStore
+                        ? 'Update store branch'
+                        : 'Save store branch'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </ScrollView>
           </View>
@@ -2155,5 +2698,38 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   offerRowTextActive: {
     color: COLORS.accent,
     fontWeight: TYPOGRAPHY.weightSemibold,
+  },
+  inventoryActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  inventorySecondaryBtn: {
+    height: TOUCH_TARGET.primaryButtonHeight,
+    paddingHorizontal: SPACING.md,
+    borderRadius: RADIUS.button,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.divider,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  inventorySecondaryBtnText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.textPrimary,
+  },
+  csvTextArea: {
+    minHeight: 140,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.card,
+    padding: SPACING.md,
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    color: COLORS.textPrimary,
+    textAlignVertical: 'top',
   },
 });

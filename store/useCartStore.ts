@@ -5,14 +5,18 @@ import {
   CATALOG_BY_BARCODE,
   CatalogItem,
   OfferType,
+  PILOT_STORE_BRANCHES,
   STORE_CATALOG,
+  StoreBranch,
   calculateOfflinePromoDiscount,
 } from '../data/mockStoreCatalog';
 import {
   callBackendApi,
+  callBackendApiWithResult,
   callAuthApi,
   setApiAuthToken,
 } from '../utils/apiClient';
+import { haversineDistanceKm } from '../utils/geolocation';
 
 export type UserRole = 'SHOPPER' | 'STORE_STAFF';
 
@@ -119,6 +123,9 @@ export interface ExitPassPayload {
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   paymentStatus?: 'PENDING' | 'PAID' | 'FAILED';
+  razorpayRefundId?: string;
+  refundStatus?: 'PROCESSED' | 'INITIATED' | 'FAILED' | 'NOT_APPLICABLE';
+  refundAmount?: number;
   paymentEvents?: Array<{
     event: string;
     status: string;
@@ -176,6 +183,9 @@ interface CartState {
 
   // Store & Entrance Offline Sync State
   activeStore: string;
+  stores: StoreBranch[];
+  storeDistancesKm: Record<string, number>;
+  nearestStoreDistanceKm: number | null;
   isCheckedIn: boolean;
   catalogCache: CatalogItem[];
   lastCatalogSyncTime: string;
@@ -183,10 +193,35 @@ interface CartState {
   gpsAutoDetected: boolean;
   setActiveStore: (storeName: string, gpsAuto?: boolean) => void;
   setCheckedIn: (checkedIn: boolean) => void;
-  syncStoreCatalogApi: (coords?: { lat: number; lng: number }) => void;
+  syncStoreCatalogApi: (coords?: { lat: number; lng: number }) => Promise<{
+    ok: boolean;
+    matchedStore?: StoreBranch;
+    distanceKm?: number;
+    error?: string;
+  }>;
   upsertCatalogProduct: (
     product: Partial<CatalogItem> & { barcode: string }
   ) => Promise<CatalogItem>;
+  bulkImportCsvProducts: (
+    products: Array<Partial<CatalogItem> & { barcode: string; name: string }>,
+    replaceAll?: boolean
+  ) => Promise<{
+    ok: boolean;
+    importedCount: number;
+    skippedCount: number;
+    error?: string;
+  }>;
+  deleteCatalogProduct: (
+    barcode: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  upsertStoreBranch: (
+    store: Partial<StoreBranch> & {
+      name: string;
+      city: string;
+      latitude: number;
+      longitude: number;
+    }
+  ) => Promise<{ ok: boolean; store?: StoreBranch; error?: string }>;
   importOpenSourceProducts: (
     source?: 'dummyjson' | 'openfoodfacts'
   ) => Promise<{ ok: boolean; importedCount: number; error?: string }>;
@@ -240,7 +275,7 @@ interface CartState {
       | 'COUNTER_ADDON_PAID'
       | 'COUNTER_FULL_REBILL_REFUND';
     staffId?: string;
-  }) => Promise<void>;
+  }) => Promise<{ ok: boolean; exitPass?: ExitPassPayload; error?: string }>;
   getAuditItems: () => CartItem[];
   getCombinedCartItems: () => CartItem[];
   generateExitPass: (
@@ -537,11 +572,14 @@ export const useCartStore = create<CartState>()(
       },
 
       activeStore: 'Reliance/DMart Express Pilot - Store #01',
+      stores: PILOT_STORE_BRANCHES,
+      storeDistancesKm: {},
+      nearestStoreDistanceKm: null,
       isCheckedIn: true,
       catalogCache: STORE_CATALOG,
       lastCatalogSyncTime: new Date().toLocaleTimeString(),
       isOfflineDeadZone: false,
-      gpsAutoDetected: true,
+      gpsAutoDetected: false,
 
       setActiveStore: (storeName: string, gpsAuto = false) => {
         set({
@@ -555,39 +593,98 @@ export const useCartStore = create<CartState>()(
           isOfflineDeadZone: get().isOfflineDeadZone,
         }).then((res) => {
           if (res?.ok && Array.isArray(res.catalog)) {
-            set({
+            set((state) => ({
               catalogCache: res.catalog,
+              stores:
+                Array.isArray(res.allStores) && res.allStores.length > 0
+                  ? res.allStores
+                  : state.stores,
               backendConnected: true,
               lastCatalogSyncTime: new Date().toLocaleTimeString(),
-            });
+            }));
           }
         });
       },
 
       setCheckedIn: (checkedIn: boolean) => set({ isCheckedIn: checkedIn }),
 
-      syncStoreCatalogApi: (coords?: { lat: number; lng: number }) => {
+      syncStoreCatalogApi: async (coords?: { lat: number; lng: number }) => {
+        const state = get();
         set({
           isCheckedIn: true,
           lastCatalogSyncTime: new Date().toLocaleTimeString(),
         });
-        callBackendApi('/api/catalog', {
+
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          store?: StoreBranch & { distanceKm?: number };
+          matchedDistanceKm?: number;
+          allStores?: Array<StoreBranch & { distanceKm?: number }>;
+          catalog?: CatalogItem[];
+        }>('/api/catalog', {
           method: 'GET',
           query: coords
             ? { lat: coords.lat, lng: coords.lng }
-            : { store: get().activeStore },
-          isOfflineDeadZone: get().isOfflineDeadZone,
-        }).then((res) => {
-          if (res?.ok && Array.isArray(res.catalog)) {
-            set({
-              catalogCache: res.catalog,
-              activeStore: res.store?.name || get().activeStore,
-              gpsAutoDetected: true,
-              backendConnected: true,
-              lastCatalogSyncTime: new Date().toLocaleTimeString(),
-            });
-          }
+            : { store: state.activeStore },
+          isOfflineDeadZone: state.isOfflineDeadZone,
         });
+
+        if (res.ok && res.data?.ok && Array.isArray(res.data.catalog)) {
+          const allStores =
+            Array.isArray(res.data.allStores) && res.data.allStores.length > 0
+              ? res.data.allStores
+              : state.stores;
+
+          const nextDistances: Record<string, number> = {
+            ...state.storeDistancesKm,
+          };
+          if (coords) {
+            for (const branch of allStores) {
+              const dist =
+                typeof (branch as any).distanceKm === 'number'
+                  ? (branch as any).distanceKm
+                  : Math.round(
+                      haversineDistanceKm(
+                        coords.lat,
+                        coords.lng,
+                        branch.latitude,
+                        branch.longitude
+                      ) * 100
+                    ) / 100;
+              nextDistances[branch.id] = dist;
+            }
+          }
+
+          const matchedStore = res.data.store || allStores[0];
+          const matchedDist =
+            coords && matchedStore
+              ? nextDistances[matchedStore.id] ?? res.data.matchedDistanceKm ?? null
+              : state.nearestStoreDistanceKm;
+
+          set({
+            catalogCache: res.data.catalog,
+            stores: allStores,
+            storeDistancesKm: nextDistances,
+            nearestStoreDistanceKm: matchedDist,
+            activeStore: coords
+              ? matchedStore?.name || state.activeStore
+              : state.activeStore || matchedStore?.name || '',
+            gpsAutoDetected: coords ? true : state.gpsAutoDetected,
+            backendConnected: true,
+            lastCatalogSyncTime: new Date().toLocaleTimeString(),
+          });
+
+          return {
+            ok: true,
+            matchedStore,
+            distanceKm: matchedDist ?? undefined,
+          };
+        }
+
+        return {
+          ok: false,
+          error: res.error || 'Could not sync store catalog.',
+        };
       },
 
       upsertCatalogProduct: async (productInput) => {
@@ -673,6 +770,114 @@ export const useCartStore = create<CartState>()(
         }
 
         return newItem;
+      },
+
+      bulkImportCsvProducts: async (products, replaceAll = false) => {
+        const state = get();
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          importedCount?: number;
+          skippedCount?: number;
+          catalog?: CatalogItem[];
+        }>('/api/catalog', {
+          method: 'POST',
+          body: {
+            action: 'bulk-upsert-products',
+            products,
+            replaceAll,
+          },
+          isOfflineDeadZone: state.isOfflineDeadZone,
+        });
+
+        if (!res.ok || !res.data?.ok) {
+          return {
+            ok: false,
+            importedCount: 0,
+            skippedCount: 0,
+            error: res.error || 'Unable to import CSV catalog.',
+          };
+        }
+
+        if (Array.isArray(res.data.catalog)) {
+          set({
+            catalogCache: res.data.catalog,
+            backendConnected: true,
+            lastCatalogSyncTime: new Date().toLocaleTimeString(),
+          });
+        }
+
+        return {
+          ok: true,
+          importedCount: Number(res.data.importedCount) || products.length,
+          skippedCount: Number(res.data.skippedCount) || 0,
+        };
+      },
+
+      deleteCatalogProduct: async (barcode: string) => {
+        const state = get();
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          catalog?: CatalogItem[];
+        }>('/api/catalog', {
+          method: 'POST',
+          body: {
+            action: 'delete-product',
+            barcode,
+          },
+          isOfflineDeadZone: state.isOfflineDeadZone,
+        });
+
+        if (!res.ok || !res.data?.ok) {
+          return {
+            ok: false,
+            error: res.error || 'Could not delete product.',
+          };
+        }
+
+        if (Array.isArray(res.data.catalog)) {
+          set({
+            catalogCache: res.data.catalog,
+            backendConnected: true,
+            lastCatalogSyncTime: new Date().toLocaleTimeString(),
+          });
+        }
+
+        return { ok: true };
+      },
+
+      upsertStoreBranch: async (store) => {
+        const state = get();
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          store?: StoreBranch;
+          allStores?: StoreBranch[];
+        }>('/api/catalog', {
+          method: 'POST',
+          body: {
+            action: 'upsert-store',
+            store,
+          },
+          isOfflineDeadZone: state.isOfflineDeadZone,
+        });
+
+        if (!res.ok || !res.data?.ok) {
+          return {
+            ok: false,
+            error: res.error || 'Could not save store branch.',
+          };
+        }
+
+        if (Array.isArray(res.data.allStores)) {
+          set({
+            stores: res.data.allStores,
+            backendConnected: true,
+          });
+        }
+
+        return {
+          ok: true,
+          store: res.data.store,
+        };
       },
 
       importOpenSourceProducts: async (source = 'dummyjson') => {
@@ -1213,63 +1418,11 @@ export const useCartStore = create<CartState>()(
       }) => {
         const cleanBillRef =
           physicalBillRef?.trim() || `POS-${Date.now().toString().slice(-4)}`;
-        const nowIso = new Date().toISOString();
 
-        const currentState = get();
-        const existingOrder =
-          currentState.lastExitPass?.orderId === orderId
-            ? currentState.lastExitPass
-            : currentState.orderHistory.find((o) => o.orderId === orderId);
-
-        const shouldRefundWallet =
-          resolutionType === 'COUNTER_FULL_REBILL_REFUND' &&
-          existingOrder &&
-          !existingOrder.requiresCounterCheckout &&
-          existingOrder.paymentMethod !== 'Pay at Counter' &&
-          existingOrder.counterStatus !== 'CLEARED_PHYSICAL_BILL' &&
-          currentState.userProfile &&
-          existingOrder.customerPhone === currentState.userProfile.phone;
-
-        set((state) => ({
-          userProfile: shouldRefundWallet && state.userProfile
-            ? {
-                ...state.userProfile,
-                walletBalance:
-                  state.userProfile.walletBalance + (existingOrder?.totalPrice || 0),
-              }
-            : state.userProfile,
-          lastExitPass:
-            state.lastExitPass?.orderId === orderId
-              ? {
-                  ...state.lastExitPass,
-                  exitVerified: true,
-                  requiresCounterCheckout: true,
-                  verificationMode: 'PHYSICAL_COUNTER_BILL',
-                  counterStatus: 'CLEARED_PHYSICAL_BILL',
-                  physicalBillRef: cleanBillRef,
-                  counterResolutionType: resolutionType,
-                  verifiedByStaffId: staffId,
-                  verifiedAt: nowIso,
-                }
-              : state.lastExitPass,
-          orderHistory: (state.orderHistory || []).map((o) =>
-            o.orderId === orderId
-              ? {
-                  ...o,
-                  exitVerified: true,
-                  requiresCounterCheckout: true,
-                  verificationMode: 'PHYSICAL_COUNTER_BILL',
-                  counterStatus: 'CLEARED_PHYSICAL_BILL',
-                  physicalBillRef: cleanBillRef,
-                  counterResolutionType: resolutionType,
-                  verifiedByStaffId: staffId,
-                  verifiedAt: nowIso,
-                }
-              : o
-          ),
-        }));
-
-        const res = await callBackendApi('/api/orders', {
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          exitPass?: ExitPassPayload;
+        }>('/api/orders', {
           method: 'POST',
           body: {
             action: 'verify-physical-bill',
@@ -1280,18 +1433,27 @@ export const useCartStore = create<CartState>()(
           },
           isOfflineDeadZone: get().isOfflineDeadZone,
         });
-        if (res?.ok && res.exitPass) {
-          set((state) => ({
-            lastExitPass:
-              state.lastExitPass?.orderId === orderId
-                ? res.exitPass
-                : state.lastExitPass,
-            orderHistory: (state.orderHistory || []).map((o) =>
-              o.orderId === orderId ? res.exitPass : o
-            ),
-            backendConnected: true,
-          }));
+
+        if (!res.ok || !res.data?.ok || !res.data.exitPass) {
+          return {
+            ok: false,
+            error: res.error || 'Could not clear order with physical bill.',
+          };
         }
+
+        const updatedPass = res.data.exitPass;
+        set((state) => ({
+          lastExitPass:
+            state.lastExitPass?.orderId === orderId
+              ? updatedPass
+              : state.lastExitPass,
+          orderHistory: (state.orderHistory || []).map((o) =>
+            o.orderId === orderId ? updatedPass : o
+          ),
+          backendConnected: true,
+        }));
+
+        return { ok: true, exitPass: updatedPass };
       },
 
       getCombinedCartItems: (): CartItem[] => {

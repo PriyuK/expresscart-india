@@ -118,6 +118,10 @@ export default function OrdersScreen() {
             const itemsList = order.allPaidItems || order.auditItems || [];
             const qrPayloadString = buildCompactExitPassQrString(order);
 
+            const isRefunded =
+              Boolean(order.razorpayRefundId) && order.refundStatus === 'PROCESSED';
+            const isRefundInitiated =
+              Boolean(order.razorpayRefundId) && order.refundStatus !== 'PROCESSED';
             const isClearedViaPhysicalBill =
               Boolean(order.exitVerified) &&
               order.verificationMode === 'PHYSICAL_COUNTER_BILL';
@@ -127,7 +131,11 @@ export default function OrdersScreen() {
                 order.counterStatus === 'SENT_TO_COUNTER');
             const isPaymentPending = order.paymentStatus === 'PENDING';
             const isPaymentFailed = order.paymentStatus === 'FAILED';
-            const statusLabel = isPaymentFailed
+            const statusLabel = isRefunded
+              ? 'Refunded'
+              : isRefundInitiated
+              ? 'Refund initiated'
+              : isPaymentFailed
               ? 'Payment failed'
               : isPaymentPending
               ? 'Payment pending'
@@ -218,6 +226,22 @@ export default function OrdersScreen() {
                           ? 'Show this handoff QR at the billing counter to pay and get a physical bill'
                           : 'Show this QR code at the exit gate'}
                       </Text>
+
+                      {order.razorpayRefundId && (
+                        <Text
+                          style={[
+                            styles.gstMetaText,
+                            {
+                              textAlign: 'center',
+                              color: COLORS.discountText,
+                              marginTop: SPACING.xs,
+                            },
+                          ]}
+                        >
+                          Razorpay refund of ₹{order.refundAmount ?? order.totalPrice} (
+                          {order.razorpayRefundId})
+                        </Text>
+                      )}
 
                       {isPaymentPending && order.razorpayOrderId && (
                         <TouchableOpacity

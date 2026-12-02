@@ -221,3 +221,32 @@ export function mapRazorpayApiError(err: any): {
   console.error(`[Razorpay] Upstream error (${errorCode}): ${description}`);
   return { status: 503, message: 'Payment provider temporarily unavailable' };
 }
+
+export async function issueRazorpayRefund(params: {
+  paymentId: string;
+  amountInRupees: number;
+  orderId: string;
+  physicalBillRef: string;
+  staffId: string;
+}): Promise<{ refundId: string; status: string; amountPaise: number }> {
+  const { client } = createRazorpayClient();
+  const amountPaise = Math.max(100, Math.round(params.amountInRupees * 100));
+  const refund: any = await withRazorpayRetry(() =>
+    (client as any).payments.refund(params.paymentId, {
+      amount: amountPaise,
+      speed: 'normal',
+      receipt: params.orderId,
+      notes: {
+        orderId: params.orderId,
+        physicalBillRef: params.physicalBillRef,
+        staffId: params.staffId,
+        reason: 'Counter full rebill refund',
+      },
+    })
+  );
+  return {
+    refundId: String(refund?.id || ''),
+    status: String(refund?.status || 'processed'),
+    amountPaise: Number(refund?.amount) || amountPaise,
+  };
+}

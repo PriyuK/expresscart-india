@@ -13,8 +13,10 @@ import {
   SEED_PRODUCTS_BY_BARCODE,
   computeBackendPromoDiscount,
   BackendExitPass,
+  PaymentEventEntry,
 } from '../db/database';
 import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
+import { issueRazorpayRefund, mapRazorpayApiError } from '../lib/razorpay';
 
 function computeCheckoutTrustDelta(
   securityFlags: any[] = [],
@@ -297,14 +299,69 @@ export default async function handler(req: any, res: any) {
       physicalBillRef,
       resolutionType = 'COUNTER_HANDOFF_PAID',
     } = body;
-    const staffId = staffSession.employeeId || 'EMP-101';
+    const cleanOrderId = String(orderId || '').trim();
+    const existing = await dbGetOrder(cleanOrderId);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: 'Order not found' });
+    }
+
+    const staffId = String(staffSession.employeeId || 'EMP-101');
+    const cleanBillRef =
+      String(physicalBillRef || '').trim() ||
+      `POS-${Date.now().toString().slice(-4)}`;
+
+    let razorpayRefundId: string | undefined = existing.razorpayRefundId;
+    let refundStatus: 'PROCESSED' | 'INITIATED' | 'FAILED' | 'NOT_APPLICABLE' | undefined =
+      existing.refundStatus;
+    let refundAmount: number | undefined = existing.refundAmount;
+    let paymentEvent: PaymentEventEntry | undefined;
+
+    if (resolutionType === 'COUNTER_FULL_REBILL_REFUND') {
+      if (existing.razorpayRefundId) {
+        razorpayRefundId = existing.razorpayRefundId;
+        refundStatus = existing.refundStatus || 'PROCESSED';
+        refundAmount = existing.refundAmount ?? existing.totalPrice;
+      } else if (existing.paymentStatus === 'PAID' && existing.razorpayPaymentId) {
+        try {
+          const refund = await issueRazorpayRefund({
+            paymentId: existing.razorpayPaymentId,
+            amountInRupees: existing.totalPrice,
+            orderId: existing.orderId,
+            physicalBillRef: cleanBillRef,
+            staffId,
+          });
+          razorpayRefundId = refund.refundId;
+          refundStatus = refund.status === 'processed' ? 'PROCESSED' : 'INITIATED';
+          refundAmount = existing.totalPrice;
+          paymentEvent = {
+            event: 'refund.created',
+            status: refundStatus,
+            paymentId: refund.refundId,
+            description: `Razorpay refund of ₹${existing.totalPrice} initiated for counter rebill ${cleanBillRef}`,
+            timestamp: new Date().toISOString(),
+          };
+        } catch (err: any) {
+          const mapped = mapRazorpayApiError(err);
+          return res.status(mapped.status).json({
+            ok: false,
+            error: `Razorpay refund failed: ${mapped.message}`,
+          });
+        }
+      } else {
+        refundStatus = 'NOT_APPLICABLE';
+        refundAmount = 0;
+      }
+    }
+
     const updated = await dbVerifyOrderWithPhysicalBill({
-      orderId: String(orderId || ''),
-      physicalBillRef:
-        String(physicalBillRef || '').trim() ||
-        `POS-${Date.now().toString().slice(-4)}`,
+      orderId: cleanOrderId,
+      physicalBillRef: cleanBillRef,
       resolutionType,
-      staffId: String(staffId),
+      staffId,
+      razorpayRefundId,
+      refundStatus,
+      refundAmount,
+      paymentEvent,
     });
     if (!updated) {
       return res.status(404).json({ ok: false, error: 'Order not found' });

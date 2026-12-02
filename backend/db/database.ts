@@ -106,6 +106,9 @@ export interface BackendExitPass {
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   paymentStatus?: 'PENDING' | 'PAID' | 'FAILED';
+  razorpayRefundId?: string;
+  refundStatus?: 'PROCESSED' | 'INITIATED' | 'FAILED' | 'NOT_APPLICABLE';
+  refundAmount?: number;
   paymentEvents?: PaymentEventEntry[];
 }
 
@@ -302,6 +305,9 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             razorpay_order_id TEXT,
             razorpay_payment_id TEXT,
             payment_status TEXT NOT NULL DEFAULT 'PAID',
+            razorpay_refund_id TEXT,
+            refund_status TEXT,
+            refund_amount INTEGER,
             payment_events JSONB NOT NULL DEFAULT '[]'::jsonb,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           )
@@ -323,6 +329,9 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_order_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_payment_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'PAID'`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_refund_id TEXT`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_status TEXT`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_amount INTEGER`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_events JSONB NOT NULL DEFAULT '[]'::jsonb`,
       ]);
 
@@ -410,6 +419,7 @@ const LOCAL_DB_FILE = path.join(os.tmpdir(), 'expresscart-india-backend-db.json'
 interface LocalFallbackDb {
   usersByPhone: Record<string, BackendUserProfile>;
   productsByBarcode: Record<string, BackendCatalogItem>;
+  storesById?: Record<string, BackendStoreBranch>;
   familyRoomsByPin: Record<string, BackendFamilyRoom>;
   ordersById: Record<string, BackendExitPass>;
   otpChallengesByPhone?: Record<string, BackendOtpChallenge>;
@@ -451,6 +461,11 @@ function loadLocalDb(): LocalFallbackDb {
         if (!parsed.productsByBarcode) {
           parsed.productsByBarcode = { ...SEED_PRODUCTS_BY_BARCODE };
         }
+        if (!parsed.storesById) {
+          parsed.storesById = Object.fromEntries(
+            SEED_STORES.map((s) => [s.id, s])
+          );
+        }
         if (!parsed.otpChallengesByPhone) {
           parsed.otpChallengesByPhone = {};
         }
@@ -486,6 +501,7 @@ function loadLocalDb(): LocalFallbackDb {
       },
     },
     productsByBarcode: { ...SEED_PRODUCTS_BY_BARCODE },
+    storesById: Object.fromEntries(SEED_STORES.map((s) => [s.id, s])),
     familyRoomsByPin: {},
     ordersById: {},
     otpChallengesByPhone: {},
@@ -530,6 +546,45 @@ export async function getDatabaseHealth() {
   };
 }
 
+function mapRowToStoreBranch(r: any): BackendStoreBranch {
+  return {
+    id: r.id,
+    name: r.name,
+    shortName: r.short_name,
+    chain: r.chain,
+    city: r.city,
+    lane: r.lane,
+    latitude: Number(r.latitude),
+    longitude: Number(r.longitude),
+    catalogVersion: r.catalog_version,
+    catalogSizeKb: Number(r.catalog_size_kb) || 412,
+  };
+}
+
+function mapRowToProduct(r: any): BackendCatalogItem {
+  return {
+    barcode: r.barcode,
+    name: r.name,
+    brand: r.brand,
+    unit: r.unit,
+    category: r.category,
+    mrp: Number(r.mrp),
+    storePrice: Number(r.store_price),
+    weightGrams: Number(r.weight_grams),
+    emoji: r.emoji,
+    bgColor: r.bg_color,
+    accentColor: r.accent_color,
+    aisle: r.aisle,
+    gstPercent: Number(r.gst_percent),
+    offerType: r.offer_type,
+    offerTag: r.offer_tag || undefined,
+    packageColorHex: r.package_color_hex,
+    packageColorName: r.package_color_name,
+    isQuickTest: Boolean(r.is_quick_test),
+    isHighValueAudit: Boolean(r.is_high_value_audit),
+  };
+}
+
 export async function dbGetCatalogAndStores(): Promise<{
   stores: BackendStoreBranch[];
   products: BackendCatalogItem[];
@@ -538,39 +593,146 @@ export async function dbGetCatalogAndStores(): Promise<{
   const pgReady = await ensurePostgresSchemaAndSeed();
   if (pgReady) {
     const sql = getSql()!;
-    const rows = await sql`SELECT * FROM products ORDER BY category, name`;
-    if (rows.length > 0) {
-      const products: BackendCatalogItem[] = rows.map((r: any) => ({
-        barcode: r.barcode,
-        name: r.name,
-        brand: r.brand,
-        unit: r.unit,
-        category: r.category,
-        mrp: Number(r.mrp),
-        storePrice: Number(r.store_price),
-        weightGrams: Number(r.weight_grams),
-        emoji: r.emoji,
-        bgColor: r.bg_color,
-        accentColor: r.accent_color,
-        aisle: r.aisle,
-        gstPercent: Number(r.gst_percent),
-        offerType: r.offer_type,
-        offerTag: r.offer_tag || undefined,
-        packageColorHex: r.package_color_hex,
-        packageColorName: r.package_color_name,
-        isQuickTest: Boolean(r.is_quick_test),
-        isHighValueAudit: Boolean(r.is_high_value_audit),
-      }));
-      return { stores: SEED_STORES, products, source: 'POSTGRESQL' };
+    const [storeRows, productRows] = await Promise.all([
+      sql`SELECT * FROM stores ORDER BY created_at ASC, name ASC`,
+      sql`SELECT * FROM products ORDER BY category, name`,
+    ]);
+    const stores: BackendStoreBranch[] =
+      storeRows.length > 0 ? storeRows.map(mapRowToStoreBranch) : SEED_STORES;
+    if (productRows.length > 0) {
+      return {
+        stores,
+        products: productRows.map(mapRowToProduct),
+        source: 'POSTGRESQL',
+      };
     }
+    return { stores, products: [], source: 'POSTGRESQL' };
   }
   const local = loadLocalDb();
   const products = Object.values(local.productsByBarcode);
+  const localStores = local.storesById ? Object.values(local.storesById) : [];
   return {
-    stores: SEED_STORES,
+    stores: localStores.length > 0 ? localStores : SEED_STORES,
     products: products.length > 0 ? products : SEED_PRODUCTS,
     source: 'SEED_CACHE',
   };
+}
+
+export async function dbUpsertStore(
+  store: BackendStoreBranch
+): Promise<BackendStoreBranch> {
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await sql`
+      INSERT INTO stores (
+        id, name, short_name, chain, city, lane, latitude, longitude, catalog_version, catalog_size_kb
+      ) VALUES (
+        ${store.id},
+        ${store.name},
+        ${store.shortName},
+        ${store.chain},
+        ${store.city},
+        ${store.lane},
+        ${store.latitude},
+        ${store.longitude},
+        ${store.catalogVersion},
+        ${store.catalogSizeKb}
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        short_name = EXCLUDED.short_name,
+        chain = EXCLUDED.chain,
+        city = EXCLUDED.city,
+        lane = EXCLUDED.lane,
+        latitude = EXCLUDED.latitude,
+        longitude = EXCLUDED.longitude,
+        catalog_version = EXCLUDED.catalog_version,
+        catalog_size_kb = EXCLUDED.catalog_size_kb
+    `;
+  }
+  const local = loadLocalDb();
+  local.storesById = local.storesById || {};
+  local.storesById[store.id] = store;
+  saveLocalDb(local);
+  return store;
+}
+
+export async function dbBulkUpsertProducts(
+  products: BackendCatalogItem[],
+  replaceAll = false
+): Promise<number> {
+  if (products.length === 0) return 0;
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    if (replaceAll) {
+      await sql`DELETE FROM products`;
+    }
+    const chunkSize = 25;
+    for (let i = 0; i < products.length; i += chunkSize) {
+      const chunk = products.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map(
+          (product) => sql`
+            INSERT INTO products (
+              barcode, name, brand, unit, category, mrp, store_price, weight_grams,
+              emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
+              package_color_hex, package_color_name, is_quick_test, is_high_value_audit
+            ) VALUES (
+              ${product.barcode}, ${product.name}, ${product.brand}, ${product.unit}, ${product.category},
+              ${product.mrp}, ${product.storePrice}, ${product.weightGrams},
+              ${product.emoji || 'SK'}, ${product.bgColor || '#F4F4F5'}, ${product.accentColor || '#18181B'},
+              ${product.aisle || 'Aisle 01'}, ${product.gstPercent ?? 12},
+              ${product.offerType || 'NONE'}, ${product.offerTag || null},
+              ${product.packageColorHex || '#10B981'}, ${product.packageColorName || 'Standard Pack'},
+              ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}
+            )
+            ON CONFLICT (barcode) DO UPDATE SET
+              name = EXCLUDED.name,
+              brand = EXCLUDED.brand,
+              unit = EXCLUDED.unit,
+              category = EXCLUDED.category,
+              mrp = EXCLUDED.mrp,
+              store_price = EXCLUDED.store_price,
+              weight_grams = EXCLUDED.weight_grams,
+              aisle = EXCLUDED.aisle,
+              gst_percent = EXCLUDED.gst_percent,
+              offer_type = EXCLUDED.offer_type,
+              offer_tag = EXCLUDED.offer_tag,
+              package_color_hex = EXCLUDED.package_color_hex,
+              package_color_name = EXCLUDED.package_color_name,
+              is_high_value_audit = EXCLUDED.is_high_value_audit
+          `
+        )
+      );
+    }
+  }
+  const local = loadLocalDb();
+  if (replaceAll) {
+    local.productsByBarcode = {};
+  }
+  for (const product of products) {
+    local.productsByBarcode[product.barcode] = product;
+  }
+  saveLocalDb(local);
+  return products.length;
+}
+
+export async function dbDeleteProduct(barcode: string): Promise<boolean> {
+  const clean = String(barcode || '').trim();
+  if (!clean) return false;
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await sql`DELETE FROM products WHERE barcode = ${clean}`;
+  }
+  const local = loadLocalDb();
+  if (local.productsByBarcode[clean]) {
+    delete local.productsByBarcode[clean];
+    saveLocalDb(local);
+  }
+  return true;
 }
 
 export async function dbUpsertProduct(
@@ -793,7 +955,8 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         cart1_item_count, cart1_weight_grams, cart2_item_count, cart2_weight_grams,
         audit_items, all_paid_items, security_flags, actual_physical_items, exit_verified,
         requires_counter_checkout, verification_mode, counter_status, physical_bill_ref, counter_resolution_type,
-        razorpay_order_id, razorpay_payment_id, payment_status, payment_events
+        razorpay_order_id, razorpay_payment_id, payment_status,
+        razorpay_refund_id, refund_status, refund_amount, payment_events
       ) VALUES (
         ${pass.orderId},
         ${pass.storeName},
@@ -828,6 +991,9 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         ${pass.razorpayOrderId || null},
         ${pass.razorpayPaymentId || null},
         ${pass.paymentStatus || 'PAID'},
+        ${pass.razorpayRefundId || null},
+        ${pass.refundStatus || null},
+        ${pass.refundAmount ?? null},
         ${JSON.stringify(pass.paymentEvents || [])}::jsonb
       )
       ON CONFLICT (order_id) DO UPDATE SET
@@ -844,6 +1010,9 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         razorpay_order_id = COALESCE(EXCLUDED.razorpay_order_id, orders.razorpay_order_id),
         razorpay_payment_id = COALESCE(EXCLUDED.razorpay_payment_id, orders.razorpay_payment_id),
         payment_status = EXCLUDED.payment_status,
+        razorpay_refund_id = COALESCE(EXCLUDED.razorpay_refund_id, orders.razorpay_refund_id),
+        refund_status = COALESCE(EXCLUDED.refund_status, orders.refund_status),
+        refund_amount = COALESCE(EXCLUDED.refund_amount, orders.refund_amount),
         payment_events = EXCLUDED.payment_events
     `;
   }
@@ -894,6 +1063,9 @@ function mapRowToExitPass(r: any): BackendExitPass {
     razorpayOrderId: r.razorpay_order_id || undefined,
     razorpayPaymentId: r.razorpay_payment_id || undefined,
     paymentStatus: r.payment_status || 'PAID',
+    razorpayRefundId: r.razorpay_refund_id || undefined,
+    refundStatus: r.refund_status || undefined,
+    refundAmount: r.refund_amount !== null && r.refund_amount !== undefined ? Number(r.refund_amount) : undefined,
     paymentEvents: Array.isArray(r.payment_events) ? r.payment_events : [],
   };
 }
@@ -1086,6 +1258,88 @@ export async function dbSendOrderToCounter(
   return null;
 }
 
+export async function dbGetOrderByRazorpayPaymentId(
+  razorpayPaymentId: string
+): Promise<BackendExitPass | null> {
+  const cleanId = String(razorpayPaymentId || '').trim();
+  if (!cleanId) return null;
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows =
+      await sql`SELECT * FROM orders WHERE razorpay_payment_id = ${cleanId} LIMIT 1`;
+    if (rows.length > 0) {
+      return mapRowToExitPass(rows[0]);
+    }
+  }
+  const local = loadLocalDb();
+  const match = Object.values(local.ordersById).find(
+    (o) => o.razorpayPaymentId === cleanId
+  );
+  return match || null;
+}
+
+export async function dbUpdateOrderRefundStatus(params: {
+  razorpayPaymentId: string;
+  razorpayRefundId: string;
+  refundStatus: 'PROCESSED' | 'FAILED';
+  refundAmount?: number;
+  eventEntry: PaymentEventEntry;
+}): Promise<BackendExitPass | null> {
+  const existing = await dbGetOrderByRazorpayPaymentId(params.razorpayPaymentId);
+  if (!existing) return null;
+
+  const currentEvents = Array.isArray(existing.paymentEvents)
+    ? existing.paymentEvents
+    : [];
+  const isDuplicate =
+    Boolean(params.eventEntry.eventId) &&
+    currentEvents.some((e) => e.eventId === params.eventEntry.eventId);
+  if (isDuplicate) {
+    return existing;
+  }
+
+  const nextEvents = [...currentEvents, params.eventEntry];
+  const resolvedAmount =
+    params.refundAmount !== undefined ? params.refundAmount : existing.refundAmount;
+
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows = await sql`
+      UPDATE orders
+      SET
+        razorpay_refund_id = COALESCE(${params.razorpayRefundId || null}, razorpay_refund_id),
+        refund_status = ${params.refundStatus},
+        refund_amount = COALESCE(${resolvedAmount ?? null}, refund_amount),
+        payment_events = ${JSON.stringify(nextEvents)}::jsonb
+      WHERE razorpay_payment_id = ${params.razorpayPaymentId}
+      RETURNING *
+    `;
+    if (rows.length > 0) {
+      const mapped = mapRowToExitPass(rows[0]);
+      const local = loadLocalDb();
+      local.ordersById[mapped.orderId] = mapped;
+      saveLocalDb(local);
+      return mapped;
+    }
+  }
+
+  const local = loadLocalDb();
+  const localExisting = Object.values(local.ordersById).find(
+    (o) => o.razorpayPaymentId === params.razorpayPaymentId
+  );
+  if (localExisting) {
+    localExisting.razorpayRefundId = params.razorpayRefundId;
+    localExisting.refundStatus = params.refundStatus;
+    if (resolvedAmount !== undefined) localExisting.refundAmount = resolvedAmount;
+    localExisting.paymentEvents = nextEvents;
+    saveLocalDb(local);
+    return localExisting;
+  }
+  return null;
+}
+
 export async function dbVerifyOrderWithPhysicalBill(params: {
   orderId: string;
   physicalBillRef: string;
@@ -1094,6 +1348,10 @@ export async function dbVerifyOrderWithPhysicalBill(params: {
     | 'COUNTER_ADDON_PAID'
     | 'COUNTER_FULL_REBILL_REFUND';
   staffId: string;
+  razorpayRefundId?: string;
+  refundStatus?: 'PROCESSED' | 'INITIATED' | 'FAILED' | 'NOT_APPLICABLE';
+  refundAmount?: number;
+  paymentEvent?: PaymentEventEntry;
 }): Promise<BackendExitPass | null> {
   const pgReady = await ensurePostgresSchemaAndSeed();
   if (pgReady) {
@@ -1101,18 +1359,19 @@ export async function dbVerifyOrderWithPhysicalBill(params: {
     const existingRows =
       await sql`SELECT * FROM orders WHERE order_id = ${params.orderId} LIMIT 1`;
     if (existingRows.length > 0) {
-      const existing = existingRows[0];
-      const shouldRefund =
-        params.resolutionType === 'COUNTER_FULL_REBILL_REFUND' &&
-        !existing.requires_counter_checkout &&
-        existing.payment_method !== 'Pay at Counter' &&
-        existing.counter_status !== 'CLEARED_PHYSICAL_BILL';
-      if (shouldRefund && existing.customer_phone) {
-        await sql`
-          UPDATE users
-          SET wallet_balance = wallet_balance + ${Number(existing.total_price) || 0}
-          WHERE phone = ${existing.customer_phone}
-        `;
+      const existing = mapRowToExitPass(existingRows[0]);
+      const nextEvents = [...(existing.paymentEvents || [])];
+      if (params.paymentEvent) {
+        const alreadyLogged =
+          params.paymentEvent.paymentId &&
+          nextEvents.some(
+            (e) =>
+              e.event === params.paymentEvent!.event &&
+              e.paymentId === params.paymentEvent!.paymentId
+          );
+        if (!alreadyLogged) {
+          nextEvents.push(params.paymentEvent);
+        }
       }
       const rows = await sql`
         UPDATE orders
@@ -1124,29 +1383,26 @@ export async function dbVerifyOrderWithPhysicalBill(params: {
           physical_bill_ref = ${params.physicalBillRef},
           counter_resolution_type = ${params.resolutionType},
           verified_by_staff_id = ${params.staffId},
-          verified_at = NOW()
+          verified_at = NOW(),
+          razorpay_refund_id = COALESCE(${params.razorpayRefundId || null}, razorpay_refund_id),
+          refund_status = COALESCE(${params.refundStatus || null}, refund_status),
+          refund_amount = COALESCE(${params.refundAmount ?? null}, refund_amount),
+          payment_events = ${JSON.stringify(nextEvents)}::jsonb
         WHERE order_id = ${params.orderId}
         RETURNING *
       `;
       if (rows.length > 0) {
-        return mapRowToExitPass(rows[0]);
+        const mapped = mapRowToExitPass(rows[0]);
+        const local = loadLocalDb();
+        local.ordersById[mapped.orderId] = mapped;
+        saveLocalDb(local);
+        return mapped;
       }
     }
   }
   const local = loadLocalDb();
   const existing = local.ordersById[params.orderId];
   if (existing) {
-    const shouldRefund =
-      params.resolutionType === 'COUNTER_FULL_REBILL_REFUND' &&
-      !existing.requiresCounterCheckout &&
-      existing.paymentMethod !== 'Pay at Counter' &&
-      existing.counterStatus !== 'CLEARED_PHYSICAL_BILL';
-    if (shouldRefund && existing.customerPhone) {
-      const user = local.usersByPhone[existing.customerPhone];
-      if (user) {
-        user.walletBalance += existing.totalPrice || 0;
-      }
-    }
     existing.exitVerified = true;
     existing.requiresCounterCheckout = true;
     existing.verificationMode = 'PHYSICAL_COUNTER_BILL';
@@ -1155,6 +1411,18 @@ export async function dbVerifyOrderWithPhysicalBill(params: {
     existing.counterResolutionType = params.resolutionType;
     existing.verifiedByStaffId = params.staffId;
     existing.verifiedAt = new Date().toISOString();
+    if (params.razorpayRefundId) {
+      existing.razorpayRefundId = params.razorpayRefundId;
+    }
+    if (params.refundStatus) {
+      existing.refundStatus = params.refundStatus;
+    }
+    if (params.refundAmount !== undefined) {
+      existing.refundAmount = params.refundAmount;
+    }
+    if (params.paymentEvent) {
+      existing.paymentEvents = [...(existing.paymentEvents || []), params.paymentEvent];
+    }
     saveLocalDb(local);
     return existing;
   }
