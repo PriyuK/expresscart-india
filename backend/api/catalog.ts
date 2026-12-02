@@ -4,6 +4,7 @@ import {
 } from '../db/database';
 import { BackendCatalogItem } from '../db/seedData';
 import { fetchOpenSourceDummyProducts } from '../lib/openSourceCatalog';
+import { requireStaffSession } from '../lib/auth';
 
 function haversineDistanceKm(
   lat1: number,
@@ -27,13 +28,16 @@ function haversineDistanceKm(
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
 
   if (req.method === 'POST' || req.method === 'PUT') {
+    const staffSession = requireStaffSession(req, res);
+    if (!staffSession) return;
+
     const body =
       typeof req.body === 'string'
         ? JSON.parse(req.body || '{}')

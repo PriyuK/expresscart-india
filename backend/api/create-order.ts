@@ -13,6 +13,7 @@ import {
   mapRazorpayApiError,
   withRazorpayRetry,
 } from '../lib/razorpay';
+import { getSessionFromRequest } from '../lib/auth';
 
 function parseBody(req: any): Record<string, any> {
   if (!req.body) return {};
@@ -29,7 +30,7 @@ function parseBody(req: any): Record<string, any> {
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -39,12 +40,13 @@ export default async function handler(req: any, res: any) {
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
   }
 
+  const session = getSessionFromRequest(req);
   const body = parseBody(req);
   const {
     storeName,
     paymentMethod = 'Razorpay Checkout',
     customerName = 'Verified Shopper',
-    customerPhone = '9820411290',
+    customerPhone = '',
     cart1Items = [],
     cart2Items = [],
     isFamilyOrder = false,
@@ -53,6 +55,25 @@ export default async function handler(req: any, res: any) {
     swappedUnpaidBarcodesInBasket = [],
     currency = 'INR',
   } = body;
+
+  const cleanPhone =
+    session?.phone || String(customerPhone || '').replace(/\D/g, '').slice(-10);
+  const resolvedCustomerName = session?.name || customerName;
+
+  if (!cleanPhone || cleanPhone.length !== 10) {
+    return res.status(401).json({
+      ok: false,
+      error: 'Please sign in with your mobile number before paying.',
+    });
+  }
+
+  const user = await dbGetUser(cleanPhone);
+  if (user && user.trustScore < 40) {
+    return res.status(403).json({
+      ok: false,
+      error: 'Assisted counter checkout required for this order.',
+    });
+  }
 
   const normalizedCurrency = String(currency || 'INR').trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(normalizedCurrency)) {
@@ -77,16 +98,17 @@ export default async function handler(req: any, res: any) {
 
     const catalogItem =
       SEED_PRODUCTS_BY_BARCODE[barcode] || (await dbGetProductByBarcode(barcode));
-    const authoritativePrice = catalogItem
-      ? catalogItem.storePrice
-      : Number(rawItem?.storePrice) || 0;
-    const authoritativeMrp = catalogItem
-      ? catalogItem.mrp
-      : Number(rawItem?.mrp) || authoritativePrice;
-    const authoritativeWeight = catalogItem
-      ? catalogItem.weightGrams
-      : Number(rawItem?.weightGrams) || 0;
-    const offerType = catalogItem?.offerType || rawItem?.offerType;
+    if (!catalogItem) {
+      return res.status(400).json({
+        ok: false,
+        error: `Unknown item barcode "${barcode}". Please resync store catalog.`,
+      });
+    }
+
+    const authoritativePrice = catalogItem.storePrice;
+    const authoritativeMrp = catalogItem.mrp || authoritativePrice;
+    const authoritativeWeight = catalogItem.weightGrams || 0;
+    const offerType = catalogItem.offerType || 'NONE';
 
     if (combinedMap[barcode]) {
       combinedMap[barcode] = {
@@ -97,7 +119,7 @@ export default async function handler(req: any, res: any) {
       combinedMap[barcode] = {
         ...rawItem,
         barcode,
-        name: catalogItem?.name || rawItem?.name || 'Store Item',
+        name: catalogItem.name,
         storePrice: authoritativePrice,
         mrp: authoritativeMrp,
         weightGrams: authoritativeWeight,
@@ -181,9 +203,6 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  const cleanPhone = String(customerPhone).replace(/\D/g, '').slice(-10);
-  const user = await dbGetUser(cleanPhone);
-
   const cart1ItemCount = cart1Items.reduce(
     (s: number, i: any) => s + (Number(i?.quantity) || 0),
     0
@@ -235,7 +254,7 @@ export default async function handler(req: any, res: any) {
     timestamp: new Date().toISOString(),
     upiRef: rzpOrder.id,
     paymentMethod,
-    customerName: user?.name || customerName,
+    customerName: user?.name || resolvedCustomerName,
     customerPhone: cleanPhone,
     customerTrustScore: user?.trustScore ?? 95,
     signature,

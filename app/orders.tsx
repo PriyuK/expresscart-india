@@ -37,10 +37,6 @@ export default function OrdersScreen() {
     isDarkMode,
     orderHistory,
     lastExitPass,
-    catalogCache,
-    addItemByBarcode,
-    getCombinedCartItems,
-    generateExitPass,
     recordVerifiedExitPass,
     fetchOrderHistory,
   } = useCartStore();
@@ -78,16 +74,6 @@ export default function OrdersScreen() {
       ? expandedOrderId
       : mergedOrders[0]?.orderId || null;
 
-  const handleGenerateSamplePass = () => {
-    if (getCombinedCartItems().length === 0) {
-      (catalogCache || []).slice(0, 2).forEach((item) => {
-        addItemByBarcode(item.barcode);
-      });
-    }
-    const generated = generateExitPass('Google Pay');
-    setExpandedOrderId(generated.orderId);
-  };
-
   return (
     <ScrollView
       style={styles.screen}
@@ -123,21 +109,6 @@ export default function OrdersScreen() {
             activeOpacity={0.88}
           >
             <Text style={styles.primaryButtonLabel}>Start shopping</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.primaryButton,
-              {
-                marginTop: SPACING.sm,
-                backgroundColor: COLORS.tagBg,
-              },
-            ]}
-            onPress={handleGenerateSamplePass}
-            activeOpacity={0.88}
-          >
-            <Text style={[styles.primaryButtonLabel, { color: COLORS.accent }]}>
-              Generate sample exit pass
-            </Text>
           </TouchableOpacity>
         </View>
       ) : (

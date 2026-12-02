@@ -11,11 +11,29 @@ import {
   BackendCatalogItem,
   BackendStoreBranch,
 } from './seedData';
-
-const HMAC_SECRET =
-  process.env.EXPRESSCART_HMAC_SECRET || 'expresscart-india-hmac-secret-2026';
+import { getAuthSecret, hashSecret } from '../lib/auth';
 
 export type UserRole = 'SHOPPER' | 'STORE_STAFF';
+
+export interface BackendOtpChallenge {
+  phone: string;
+  otpHash: string;
+  otpSalt: string;
+  expiresAt: string;
+  attempts: number;
+  lastSentAt: string;
+}
+
+export interface BackendStaffAccount {
+  employeeId: string;
+  phone: string;
+  name: string;
+  assignedStore: string;
+  pinHash: string;
+  pinSalt: string;
+  isActive: boolean;
+  isManager: boolean;
+}
 
 export interface BackendUserProfile {
   name: string;
@@ -207,8 +225,31 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             is_verified BOOLEAN NOT NULL DEFAULT TRUE,
             aadhaar_last4 TEXT,
             trust_score INTEGER NOT NULL DEFAULT 95,
-            wallet_balance INTEGER NOT NULL DEFAULT 1500,
+            wallet_balance INTEGER NOT NULL DEFAULT 0,
             verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS otp_challenges (
+            phone TEXT PRIMARY KEY,
+            otp_hash TEXT NOT NULL,
+            otp_salt TEXT NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS staff_accounts (
+            employee_id TEXT PRIMARY KEY,
+            phone TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            assigned_store TEXT NOT NULL,
+            pin_hash TEXT NOT NULL,
+            pin_salt TEXT NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            is_manager BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           )
         `,
         sql`
@@ -285,17 +326,30 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_events JSONB NOT NULL DEFAULT '[]'::jsonb`,
       ]);
 
+      const emp101Pin = hashSecret('4819');
+      const emp102Pin = hashSecret('2048');
+
       // Seed default accounts and check store/product counts in parallel
-      const [, , existingStores, existingProducts] = await Promise.all([
+      const [, , , , existingStores, existingProducts] = await Promise.all([
         sql`
           INSERT INTO users (phone, name, role, is_verified, aadhaar_last4, trust_score, wallet_balance)
-          VALUES ('9820411290', 'Aarav Sharma', 'SHOPPER', TRUE, '8492', 98, 1500)
+          VALUES ('9820411290', 'Aarav Sharma', 'SHOPPER', TRUE, '8492', 98, 0)
           ON CONFLICT (phone) DO NOTHING
         `,
         sql`
           INSERT INTO users (phone, name, role, employee_id, assigned_store, is_verified, trust_score, wallet_balance)
           VALUES ('9820099100', 'Rajesh Deshmukh (Gate Staff)', 'STORE_STAFF', 'EMP-101', 'Reliance/DMart Express Pilot - Store #01', TRUE, 100, 0)
           ON CONFLICT (phone) DO NOTHING
+        `,
+        sql`
+          INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
+          VALUES ('EMP-101', '9820099100', 'Rajesh Deshmukh', 'Reliance/DMart Express Pilot - Store #01', ${emp101Pin.hash}, ${emp101Pin.salt}, TRUE, TRUE)
+          ON CONFLICT (employee_id) DO NOTHING
+        `,
+        sql`
+          INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
+          VALUES ('EMP-102', '9820099102', 'Priya Nair', 'Reliance/DMart Express Pilot - Store #01', ${emp102Pin.hash}, ${emp102Pin.salt}, TRUE, FALSE)
+          ON CONFLICT (employee_id) DO NOTHING
         `,
         sql`SELECT COUNT(*)::int AS cnt FROM stores`,
         sql`SELECT COUNT(*)::int AS cnt FROM products`,
@@ -358,6 +412,35 @@ interface LocalFallbackDb {
   productsByBarcode: Record<string, BackendCatalogItem>;
   familyRoomsByPin: Record<string, BackendFamilyRoom>;
   ordersById: Record<string, BackendExitPass>;
+  otpChallengesByPhone?: Record<string, BackendOtpChallenge>;
+  staffByEmpId?: Record<string, BackendStaffAccount>;
+}
+
+function buildDefaultStaffByEmpId(): Record<string, BackendStaffAccount> {
+  const emp101Pin = hashSecret('4819');
+  const emp102Pin = hashSecret('2048');
+  return {
+    'EMP-101': {
+      employeeId: 'EMP-101',
+      phone: '9820099100',
+      name: 'Rajesh Deshmukh',
+      assignedStore: 'Reliance/DMart Express Pilot - Store #01',
+      pinHash: emp101Pin.hash,
+      pinSalt: emp101Pin.salt,
+      isActive: true,
+      isManager: true,
+    },
+    'EMP-102': {
+      employeeId: 'EMP-102',
+      phone: '9820099102',
+      name: 'Priya Nair',
+      assignedStore: 'Reliance/DMart Express Pilot - Store #01',
+      pinHash: emp102Pin.hash,
+      pinSalt: emp102Pin.salt,
+      isActive: true,
+      isManager: false,
+    },
+  };
 }
 
 function loadLocalDb(): LocalFallbackDb {
@@ -367,6 +450,12 @@ function loadLocalDb(): LocalFallbackDb {
       if (parsed && parsed.usersByPhone) {
         if (!parsed.productsByBarcode) {
           parsed.productsByBarcode = { ...SEED_PRODUCTS_BY_BARCODE };
+        }
+        if (!parsed.otpChallengesByPhone) {
+          parsed.otpChallengesByPhone = {};
+        }
+        if (!parsed.staffByEmpId) {
+          parsed.staffByEmpId = buildDefaultStaffByEmpId();
         }
         return parsed;
       }
@@ -381,7 +470,7 @@ function loadLocalDb(): LocalFallbackDb {
         isVerified: true,
         aadhaarLast4: '8492',
         trustScore: 98,
-        walletBalance: 1500,
+        walletBalance: 0,
         verifiedAt: new Date().toISOString(),
       },
       '9820099100': {
@@ -399,6 +488,8 @@ function loadLocalDb(): LocalFallbackDb {
     productsByBarcode: { ...SEED_PRODUCTS_BY_BARCODE },
     familyRoomsByPin: {},
     ordersById: {},
+    otpChallengesByPhone: {},
+    staffByEmpId: buildDefaultStaffByEmpId(),
   };
   saveLocalDb(initial);
   return initial;
@@ -1088,6 +1179,187 @@ export async function dbGetRecentOrders(phone?: string): Promise<BackendExitPass
   return all.slice(0, 25);
 }
 
+export async function dbSaveOtpChallenge(
+  phone: string,
+  otpHash: string,
+  otpSalt: string,
+  expiresAtIso: string
+): Promise<BackendOtpChallenge> {
+  const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+  const challenge: BackendOtpChallenge = {
+    phone: cleanPhone,
+    otpHash,
+    otpSalt,
+    expiresAt: expiresAtIso,
+    attempts: 0,
+    lastSentAt: new Date().toISOString(),
+  };
+
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await sql`
+      INSERT INTO otp_challenges (phone, otp_hash, otp_salt, expires_at, attempts, last_sent_at)
+      VALUES (${cleanPhone}, ${otpHash}, ${otpSalt}, ${expiresAtIso}::timestamptz, 0, NOW())
+      ON CONFLICT (phone) DO UPDATE SET
+        otp_hash = EXCLUDED.otp_hash,
+        otp_salt = EXCLUDED.otp_salt,
+        expires_at = EXCLUDED.expires_at,
+        attempts = 0,
+        last_sent_at = NOW()
+    `;
+  }
+
+  const local = loadLocalDb();
+  if (!local.otpChallengesByPhone) local.otpChallengesByPhone = {};
+  local.otpChallengesByPhone[cleanPhone] = challenge;
+  saveLocalDb(local);
+  return challenge;
+}
+
+export async function dbGetOtpChallenge(
+  phone: string
+): Promise<BackendOtpChallenge | null> {
+  const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows =
+      await sql`SELECT * FROM otp_challenges WHERE phone = ${cleanPhone} LIMIT 1`;
+    if (rows.length > 0) {
+      const r = rows[0];
+      return {
+        phone: r.phone,
+        otpHash: r.otp_hash,
+        otpSalt: r.otp_salt,
+        expiresAt: new Date(r.expires_at).toISOString(),
+        attempts: Number(r.attempts) || 0,
+        lastSentAt: new Date(r.last_sent_at).toISOString(),
+      };
+    }
+    return null;
+  }
+
+  const local = loadLocalDb();
+  return local.otpChallengesByPhone?.[cleanPhone] || null;
+}
+
+export async function dbIncrementOtpAttempts(phone: string): Promise<number> {
+  const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows = await sql`
+      UPDATE otp_challenges
+      SET attempts = attempts + 1
+      WHERE phone = ${cleanPhone}
+      RETURNING attempts
+    `;
+    if (rows.length > 0) {
+      return Number(rows[0].attempts) || 1;
+    }
+  }
+
+  const local = loadLocalDb();
+  const existing = local.otpChallengesByPhone?.[cleanPhone];
+  if (existing) {
+    existing.attempts = (existing.attempts || 0) + 1;
+    saveLocalDb(local);
+    return existing.attempts;
+  }
+  return 0;
+}
+
+export async function dbDeleteOtpChallenge(phone: string): Promise<void> {
+  const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await sql`DELETE FROM otp_challenges WHERE phone = ${cleanPhone}`;
+  }
+
+  const local = loadLocalDb();
+  if (local.otpChallengesByPhone?.[cleanPhone]) {
+    delete local.otpChallengesByPhone[cleanPhone];
+    saveLocalDb(local);
+  }
+}
+
+export async function dbGetStaffByEmployeeId(
+  employeeId: string
+): Promise<BackendStaffAccount | null> {
+  const cleanEmp = String(employeeId || '').trim().toUpperCase();
+  if (!cleanEmp) return null;
+
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows =
+      await sql`SELECT * FROM staff_accounts WHERE UPPER(employee_id) = ${cleanEmp} LIMIT 1`;
+    if (rows.length > 0) {
+      const r = rows[0];
+      return {
+        employeeId: r.employee_id,
+        phone: r.phone,
+        name: r.name,
+        assignedStore: r.assigned_store,
+        pinHash: r.pin_hash,
+        pinSalt: r.pin_salt,
+        isActive: Boolean(r.is_active),
+        isManager: Boolean(r.is_manager),
+      };
+    }
+    return null;
+  }
+
+  const local = loadLocalDb();
+  return local.staffByEmpId?.[cleanEmp] || null;
+}
+
+export async function dbUpsertStaffAccount(
+  staff: BackendStaffAccount
+): Promise<BackendStaffAccount> {
+  const normalized: BackendStaffAccount = {
+    ...staff,
+    employeeId: staff.employeeId.trim().toUpperCase(),
+    phone: staff.phone.replace(/\D/g, '').slice(-10),
+    name: staff.name.trim(),
+    assignedStore: staff.assignedStore.trim(),
+  };
+
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await sql`
+      INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
+      VALUES (
+        ${normalized.employeeId},
+        ${normalized.phone},
+        ${normalized.name},
+        ${normalized.assignedStore},
+        ${normalized.pinHash},
+        ${normalized.pinSalt},
+        ${normalized.isActive},
+        ${normalized.isManager}
+      )
+      ON CONFLICT (employee_id) DO UPDATE SET
+        phone = EXCLUDED.phone,
+        name = EXCLUDED.name,
+        assigned_store = EXCLUDED.assigned_store,
+        pin_hash = EXCLUDED.pin_hash,
+        pin_salt = EXCLUDED.pin_salt,
+        is_active = EXCLUDED.is_active,
+        is_manager = EXCLUDED.is_manager
+    `;
+  }
+
+  const local = loadLocalDb();
+  if (!local.staffByEmpId) local.staffByEmpId = buildDefaultStaffByEmpId();
+  local.staffByEmpId[normalized.employeeId] = normalized;
+  saveLocalDb(local);
+  return normalized;
+}
+
 export function signExitPassPayload(params: {
   orderId: string;
   storeName: string;
@@ -1098,7 +1370,7 @@ export function signExitPassPayload(params: {
 }): string {
   const canonical = `${params.orderId}|${params.storeName}|${params.totalPrice}|${params.totalItemCount}|${params.cartWeightGrams}|${params.customerPhone}`;
   const digest = crypto
-    .createHmac('sha256', HMAC_SECRET)
+    .createHmac('sha256', getAuthSecret())
     .update(canonical)
     .digest('hex')
     .slice(0, 16)

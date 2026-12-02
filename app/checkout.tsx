@@ -5,7 +5,6 @@ import {
   View,
   TouchableOpacity,
   ScrollView,
-  Linking,
   Platform,
   Image,
 } from 'react-native';
@@ -14,11 +13,8 @@ import * as WebBrowser from 'expo-web-browser';
 import * as ExpoLinking from 'expo-linking';
 import QRCode from 'react-native-qrcode-svg';
 import {
-  Smartphone,
-  Wallet,
   CreditCard,
   Check,
-  Plus,
   Printer,
 } from 'lucide-react-native';
 import {
@@ -54,7 +50,6 @@ import {
   buildCompactExitPassQrString,
 } from '../theme/tokens';
 
-const MERCHANT_VPA = 'expresscart.pilot@icici';
 const MERCHANT_NAME = 'ExpressCart India Retail';
 
 export default function CheckoutScreen() {
@@ -62,8 +57,7 @@ export default function CheckoutScreen() {
   const {
     isDarkMode,
     userProfile,
-    topUpWallet,
-    deductWallet,
+    sessionToken,
     activeStore,
     catalogCache,
     items,
@@ -82,9 +76,6 @@ export default function CheckoutScreen() {
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
 
   const [exitPass, setExitPass] = useState<ExitPassPayload | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<
-    'Razorpay' | 'Google Pay' | 'PhonePe' | 'Paytm' | 'Store Wallet' | 'Saved Card'
-  >('Razorpay');
   const [walletError, setWalletError] = useState<string | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [pendingRazorpayOrder, setPendingRazorpayOrder] = useState<{
@@ -141,15 +132,6 @@ export default function CheckoutScreen() {
   const isForcedCounterCheckout =
     effectiveTrustScore < COUNTER_CHECKOUT_TRUST_THRESHOLD;
 
-  const buildUpiQuery = () => {
-    const tr = `EXP${Date.now().toString().slice(-8)}`;
-    return `pa=${encodeURIComponent(MERCHANT_VPA)}&pn=${encodeURIComponent(
-      MERCHANT_NAME
-    )}&am=${totalPrice.toFixed(2)}&cu=INR&tn=${encodeURIComponent(
-      `ExpressCart ${activeStore}`
-    )}&tr=${tr}`;
-  };
-
   const handleLoadSampleCart = () => {
     const sampleItems = (catalogCache || []).slice(0, 3);
     sampleItems.forEach((item) => addItemByBarcode(item.barcode));
@@ -171,32 +153,13 @@ export default function CheckoutScreen() {
       return;
     }
 
-    if (paymentMethod === 'Store Wallet') {
-      if (!userProfile) {
-        router.push('/auth');
-        return;
-      }
-      const ok = deductWallet(totalPrice);
-      if (!ok) {
-        setWalletError(
-          `Not enough wallet balance (₹${userProfile.walletBalance}). Add ₹1,000 or choose UPI.`
-        );
-        return;
-      }
-      const generated = generateExitPass('ExpressWallet');
-      setExitPass(generated);
+    if (!sessionToken || !userProfile?.isVerified) {
+      router.push('/auth');
       return;
     }
 
-    if (paymentMethod === 'Saved Card') {
-      const generated = generateExitPass('Card Tap/DIP');
-      setExitPass(generated);
-      return;
-    }
-
-    if (paymentMethod === 'Razorpay') {
-      setIsProcessingPayment(true);
-      try {
+    setIsProcessingPayment(true);
+    try {
         const currentCartSignature = `${totalPrice}:${combinedItems
           .map((i) => `${i.barcode}x${i.quantity}`)
           .join(',')}`;
@@ -378,30 +341,6 @@ export default function CheckoutScreen() {
           err?.message || 'Unable to open Razorpay Checkout. Please try again.'
         );
       }
-      return;
-    }
-
-    // UPI Intent (Google Pay, PhonePe, Paytm)
-    const schemeMap: Record<string, string> = {
-      'Google Pay': 'tez://upi/pay',
-      PhonePe: 'phonepe://pay',
-      Paytm: 'paytmmp://pay',
-    };
-    const schemePrefix = schemeMap[paymentMethod] || 'upi://pay';
-    const query = buildUpiQuery();
-    const deepLink = `${schemePrefix}?${query}`;
-    try {
-      if (Platform.OS !== 'web') {
-        const supported = await Linking.canOpenURL(deepLink);
-        if (supported) {
-          await Linking.openURL(deepLink);
-        }
-      }
-    } catch {
-      // Fallback to instant completion in pilot environment
-    }
-    const generated = generateExitPass(paymentMethod);
-    setExitPass(generated);
   };
 
   // ORDER SUCCESS / EXIT PASS OR COUNTER HANDOFF STATE
@@ -659,108 +598,34 @@ export default function CheckoutScreen() {
         </View>
       ) : (
         <View style={styles.paymentSection}>
-          <Text style={styles.sectionTitle}>Pay with</Text>
+          <Text style={styles.sectionTitle}>Pay securely</Text>
 
           <View style={styles.surfaceListCard}>
-            {(
-              [
-                {
-                  id: 'Razorpay',
-                  label: 'Razorpay Checkout',
-                  sub: 'UPI, Cards, NetBanking & Wallets',
-                  icon: CreditCard,
-                },
-                {
-                  id: 'Google Pay',
-                  label: 'Google Pay',
-                  sub: 'UPI instant pay',
-                  icon: Smartphone,
-                },
-                {
-                  id: 'PhonePe',
-                  label: 'PhonePe',
-                  sub: 'UPI instant pay',
-                  icon: Smartphone,
-                },
-                {
-                  id: 'Paytm',
-                  label: 'Paytm UPI',
-                  sub: 'UPI instant pay',
-                  icon: Smartphone,
-                },
-                {
-                  id: 'Store Wallet',
-                  label: 'Store wallet',
-                  sub: `Balance ₹${userProfile?.walletBalance ?? 1500}`,
-                  icon: Wallet,
-                },
-                {
-                  id: 'Saved Card',
-                  label: 'Debit or credit card',
-                  sub: 'HDFC •••• 4821',
-                  icon: CreditCard,
-                },
-              ] as const
-            ).map((option, idx) => {
-              const selected = paymentMethod === option.id;
-              const IconComponent = option.icon;
-              return (
-                <TouchableOpacity
-                  key={option.id}
+            <View style={styles.paymentOptionRow}>
+              <CreditCard
+                size={ICON.size}
+                color={COLORS.accent}
+                strokeWidth={ICON.strokeWidth}
+              />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text
                   style={[
-                    styles.paymentOptionRow,
-                    idx > 0 && styles.receiptItemDivider,
+                    styles.paymentOptionLabel,
+                    styles.paymentOptionLabelSelected,
                   ]}
-                  onPress={() => {
-                    setPaymentMethod(option.id);
-                    setWalletError(null);
-                  }}
-                  activeOpacity={0.75}
                 >
-                  <IconComponent
-                    size={ICON.size}
-                    color={selected ? COLORS.accent : COLORS.textSecondary}
-                    strokeWidth={ICON.strokeWidth}
-                  />
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text
-                      style={[
-                        styles.paymentOptionLabel,
-                        selected && styles.paymentOptionLabelSelected,
-                      ]}
-                    >
-                      {option.label}
-                    </Text>
-                    <Text style={styles.paymentOptionSub}>{option.sub}</Text>
-                  </View>
-
-                  {option.id === 'Store Wallet' && (
-                    <TouchableOpacity
-                      style={styles.topUpChip}
-                      onPress={() => {
-                        topUpWallet(1000);
-                        setWalletError(null);
-                      }}
-                    >
-                      <Plus
-                        size={14}
-                        color={COLORS.accent}
-                        strokeWidth={ICON.strokeWidth}
-                      />
-                      <Text style={styles.topUpChipText}>₹1,000</Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {selected && (
-                    <Check
-                      size={ICON.size}
-                      color={COLORS.accent}
-                      strokeWidth={ICON.strokeWidth}
-                    />
-                  )}
-                </TouchableOpacity>
-              );
-            })}
+                  Razorpay Checkout
+                </Text>
+                <Text style={styles.paymentOptionSub}>
+                  UPI (GPay, PhonePe, Paytm) · Cards & NetBanking
+                </Text>
+              </View>
+              <Check
+                size={ICON.size}
+                color={COLORS.accent}
+                strokeWidth={ICON.strokeWidth}
+              />
+            </View>
           </View>
 
           {walletError && <Text style={styles.errorText}>{walletError}</Text>}
@@ -777,9 +642,11 @@ export default function CheckoutScreen() {
         <Text style={styles.primaryButtonLabel}>
           {isForcedCounterCheckout
             ? 'Generate counter handoff QR'
+            : !sessionToken || !userProfile?.isVerified
+            ? `Sign in to pay ₹${totalPrice}`
             : isProcessingPayment
             ? 'Opening Razorpay Checkout...'
-            : `Pay ₹${totalPrice} with ${paymentMethod}`}
+            : `Pay ₹${totalPrice} via Razorpay`}
         </Text>
       </TouchableOpacity>
 

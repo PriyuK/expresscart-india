@@ -9,7 +9,7 @@ import {
   SafeAreaView,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { Plus, ChevronRight, LogOut, Check } from 'lucide-react-native';
+import { ChevronRight, LogOut, Check } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
   ThemeColors,
@@ -30,11 +30,11 @@ export default function AuthScreen() {
     legalAccepted,
     setLegalAccepted,
     userProfile,
-    activeStore,
+    sessionToken,
+    requestShopperOtp,
     loginWithOtp,
     loginAsStaff,
     logoutUser,
-    topUpWallet,
   } = useCartStore();
 
   const COLORS = getThemeColors(isDarkMode);
@@ -48,13 +48,16 @@ export default function AuthScreen() {
   const [employeeId, setEmployeeId] = useState(
     userProfile?.employeeId || ''
   );
-  const [storePasscode, setStorePasscode] = useState('');
+  const [staffPin, setStaffPin] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpInput, setOtpInput] = useState('');
+  const [pilotOtpHint, setPilotOtpHint] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleRequestOtp = () => {
+  const isSignedIn = Boolean(userProfile?.isVerified && sessionToken);
+
+  const handleRequestOtp = async () => {
     const cleanPhone = phone.replace(/\D/g, '');
     if (!name.trim()) {
       setErrorMsg('Please enter your name.');
@@ -64,15 +67,56 @@ export default function AuthScreen() {
       setErrorMsg('Please enter a 10-digit mobile number.');
       return;
     }
-    if (authTab === 'staff') {
-      if (!employeeId.trim()) {
-        setErrorMsg('Please enter your employee ID (e.g. EMP-101).');
-        return;
-      }
-      if (!storePasscode.trim()) {
-        setErrorMsg('Please enter the 4-digit store passcode.');
-        return;
-      }
+    if (!legalAccepted) {
+      setErrorMsg(
+        'Please accept the Terms & Conditions and Privacy Policy to continue.'
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    const res = await requestShopperOtp(cleanPhone);
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Could not send verification code.');
+      return;
+    }
+
+    setPilotOtpHint(res.pilotOtp || null);
+    setOtpInput('');
+    setOtpSent(true);
+  };
+
+  const handleVerifyOtp = async () => {
+    const code = otpInput.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setErrorMsg('Please enter the 6-digit OTP.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    const res = await loginWithOtp(name, phone, code);
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setErrorMsg(res.error || 'OTP verification failed.');
+      return;
+    }
+
+    router.replace('/shop');
+  };
+
+  const handleStaffLogin = async () => {
+    if (!employeeId.trim()) {
+      setErrorMsg('Please enter your employee ID (e.g. EMP-101).');
+      return;
+    }
+    if (!/^\d{4,6}$/.test(staffPin.trim())) {
+      setErrorMsg('Please enter your 4 to 6 digit Staff PIN.');
+      return;
     }
     if (!legalAccepted) {
       setErrorMsg(
@@ -80,38 +124,21 @@ export default function AuthScreen() {
       );
       return;
     }
-    setErrorMsg(null);
-    setOtpSent(true);
-  };
 
-  const handleVerifyOtp = async () => {
-    const code = otpInput.trim();
-    if (code.length !== 4) {
-      setErrorMsg('Please enter the 4-digit code.');
-      return;
-    }
     setErrorMsg(null);
+    setIsSubmitting(true);
+    const res = await loginAsStaff({
+      employeeId,
+      staffPin,
+    });
+    setIsSubmitting(false);
 
-    if (authTab === 'staff') {
-      setIsSubmitting(true);
-      const res = await loginAsStaff({
-        name,
-        phone,
-        employeeId,
-        storePasscode,
-        assignedStore: activeStore,
-      });
-      setIsSubmitting(false);
-      if (!res.ok) {
-        setErrorMsg(res.error || 'Staff sign in failed.');
-        return;
-      }
-      router.replace('/guard');
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Invalid Employee ID or Staff PIN.');
       return;
     }
 
-    loginWithOtp(name, phone);
-    router.replace('/shop');
+    router.replace('/guard');
   };
 
   const userInitial =
@@ -123,7 +150,7 @@ export default function AuthScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {userProfile?.isVerified ? (
+        {isSignedIn && userProfile ? (
           userProfile.role === 'STORE_STAFF' ? (
             /* SIGNED-IN STORE STAFF */
             <View>
@@ -176,32 +203,6 @@ export default function AuthScreen() {
                     {userProfile.name}
                   </Text>
                   <Text style={styles.profileMeta}>+91 {userProfile.phone}</Text>
-                </View>
-              </View>
-
-              {/* Store Wallet Surface Card */}
-              <View style={styles.walletCard}>
-                <Text style={styles.walletCaption}>Store wallet balance</Text>
-                <Text style={styles.walletBalance}>
-                  ₹{userProfile.walletBalance}
-                </Text>
-
-                <View style={styles.topUpRow}>
-                  {[500, 1000, 2000].map((amt) => (
-                    <TouchableOpacity
-                      key={amt}
-                      style={styles.topUpChip}
-                      onPress={() => topUpWallet(amt)}
-                      activeOpacity={0.75}
-                    >
-                      <Plus
-                        size={14}
-                        color={COLORS.accent}
-                        strokeWidth={ICON.strokeWidth}
-                      />
-                      <Text style={styles.topUpChipText}>₹{amt}</Text>
-                    </TouchableOpacity>
-                  ))}
                 </View>
               </View>
 
@@ -263,181 +264,258 @@ export default function AuthScreen() {
               </Text>
               <Text style={styles.pageBody}>
                 {authTab === 'staff'
-                  ? 'Enter your employee ID and store passcode.'
-                  : 'Enter your mobile number to start scanning items.'}
+                  ? 'Enter your Employee ID and Staff PIN assigned by your store.'
+                  : 'Enter your mobile number to receive a 6-digit verification OTP.'}
               </Text>
             </View>
 
-            <View style={styles.formSection}>
-              {authTab === 'staff' && (
-                <View style={styles.twoColRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.fieldLabel}>Employee ID</Text>
-                    <TextInput
-                      style={styles.textInput}
-                      value={employeeId}
-                      onChangeText={(t) => setEmployeeId(t.toUpperCase())}
-                      placeholder="EMP-101"
-                      placeholderTextColor={COLORS.textSecondary}
-                      autoCapitalize="characters"
-                      editable={!otpSent}
-                    />
-                  </View>
+            {authTab === 'staff' ? (
+              <View style={styles.formSection}>
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Employee ID</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    value={employeeId}
+                    onChangeText={(t) => setEmployeeId(t.toUpperCase())}
+                    placeholder="EMP-101"
+                    placeholderTextColor={COLORS.textSecondary}
+                    autoCapitalize="characters"
+                  />
+                </View>
 
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.fieldLabel}>Passcode</Text>
-                    <TextInput
-                      style={styles.textInput}
-                      value={storePasscode}
-                      onChangeText={(t) =>
-                        setStorePasscode(t.replace(/\D/g, '').slice(0, 4))
-                      }
-                      placeholder="1234"
-                      placeholderTextColor={COLORS.textSecondary}
-                      keyboardType="numeric"
-                      secureTextEntry
-                      maxLength={4}
-                      editable={!otpSent}
-                    />
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Staff PIN</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    value={staffPin}
+                    onChangeText={(t) =>
+                      setStaffPin(t.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="4 to 6 digit PIN"
+                    placeholderTextColor={COLORS.textSecondary}
+                    keyboardType="numeric"
+                    secureTextEntry
+                    maxLength={6}
+                  />
+                </View>
+
+                <View style={styles.consentRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.consentCheckbox,
+                      legalAccepted && styles.consentCheckboxChecked,
+                    ]}
+                    onPress={() => {
+                      setLegalAccepted(!legalAccepted);
+                      setErrorMsg(null);
+                    }}
+                    activeOpacity={0.75}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: legalAccepted }}
+                  >
+                    {legalAccepted && (
+                      <Check
+                        size={14}
+                        color={COLORS.white}
+                        strokeWidth={ICON.strokeWidth}
+                      />
+                    )}
+                  </TouchableOpacity>
+
+                  <View style={styles.consentTextWrap}>
+                    <Text style={styles.consentText}>
+                      I agree to the{' '}
+                      <Text
+                        style={styles.consentLink}
+                        onPress={() => router.push('/legal?tab=terms')}
+                      >
+                        Terms & Conditions
+                      </Text>{' '}
+                      and{' '}
+                      <Text
+                        style={styles.consentLink}
+                        onPress={() => router.push('/legal?tab=privacy')}
+                      >
+                        Privacy Policy
+                      </Text>{' '}
+                      (incl. exit gate verification).
+                    </Text>
                   </View>
                 </View>
-              )}
 
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Your name</Text>
-                <TextInput
-                  style={styles.textInput}
-                  value={name}
-                  onChangeText={setName}
-                  placeholder={authTab === 'staff' ? 'Rajesh Deshmukh' : 'Aarav Sharma'}
-                  placeholderTextColor={COLORS.textSecondary}
-                  editable={!otpSent}
-                />
+                {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
+
+                <TouchableOpacity
+                  style={styles.primaryButton}
+                  disabled={isSubmitting}
+                  onPress={handleStaffLogin}
+                  activeOpacity={0.88}
+                >
+                  <Text style={styles.primaryButtonLabel}>
+                    {isSubmitting
+                      ? 'Verifying...'
+                      : 'Verify & open staff terminal'}
+                  </Text>
+                </TouchableOpacity>
               </View>
-
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Mobile number</Text>
-                <View style={styles.phoneInputRow}>
-                  <View style={styles.countryPrefix}>
-                    <Text style={styles.countryPrefixText}>+91</Text>
-                  </View>
+            ) : (
+              <View style={styles.formSection}>
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Your name</Text>
                   <TextInput
-                    style={[styles.textInput, { flex: 1 }]}
-                    value={phone}
-                    onChangeText={(t) =>
-                      setPhone(t.replace(/\D/g, '').slice(0, 10))
-                    }
-                    placeholder="10-digit mobile number"
+                    style={styles.textInput}
+                    value={name}
+                    onChangeText={setName}
+                    placeholder="Aarav Sharma"
                     placeholderTextColor={COLORS.textSecondary}
-                    keyboardType="phone-pad"
-                    maxLength={10}
                     editable={!otpSent}
                   />
                 </View>
-              </View>
 
-              {otpSent && (
                 <View style={styles.fieldGroup}>
-                  <Text style={styles.fieldLabel}>
-                    4-digit code sent to +91 {phone}
-                  </Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={otpInput}
-                    onChangeText={(t) =>
-                      setOtpInput(t.replace(/\D/g, '').slice(0, 4))
-                    }
-                    placeholder="Enter any 4 digits (e.g. 4821)"
-                    placeholderTextColor={COLORS.textSecondary}
-                    keyboardType="numeric"
-                    maxLength={4}
-                  />
-                </View>
-              )}
-
-              <View style={styles.consentRow}>
-                <TouchableOpacity
-                  style={[
-                    styles.consentCheckbox,
-                    legalAccepted && styles.consentCheckboxChecked,
-                  ]}
-                  onPress={() => {
-                    setLegalAccepted(!legalAccepted);
-                    setErrorMsg(null);
-                  }}
-                  activeOpacity={0.75}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: legalAccepted }}
-                >
-                  {legalAccepted && (
-                    <Check
-                      size={14}
-                      color={COLORS.white}
-                      strokeWidth={ICON.strokeWidth}
+                  <Text style={styles.fieldLabel}>Mobile number</Text>
+                  <View style={styles.phoneInputRow}>
+                    <View style={styles.countryPrefix}>
+                      <Text style={styles.countryPrefixText}>+91</Text>
+                    </View>
+                    <TextInput
+                      style={[styles.textInput, { flex: 1 }]}
+                      value={phone}
+                      onChangeText={(t) =>
+                        setPhone(t.replace(/\D/g, '').slice(0, 10))
+                      }
+                      placeholder="10-digit mobile number"
+                      placeholderTextColor={COLORS.textSecondary}
+                      keyboardType="phone-pad"
+                      maxLength={10}
+                      editable={!otpSent}
                     />
-                  )}
-                </TouchableOpacity>
-
-                <View style={styles.consentTextWrap}>
-                  <Text style={styles.consentText}>
-                    I agree to the{' '}
-                    <Text
-                      style={styles.consentLink}
-                      onPress={() => router.push('/legal?tab=terms')}
-                    >
-                      Terms & Conditions
-                    </Text>{' '}
-                    and{' '}
-                    <Text
-                      style={styles.consentLink}
-                      onPress={() => router.push('/legal?tab=privacy')}
-                    >
-                      Privacy Policy
-                    </Text>{' '}
-                    (incl. exit gate verification).
-                  </Text>
+                  </View>
                 </View>
-              </View>
 
-              {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
+                {otpSent && (
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>
+                      6-digit OTP sent to +91 {phone}
+                    </Text>
+                    {pilotOtpHint && (
+                      <View style={styles.pilotBanner}>
+                        <Text style={styles.pilotBannerText}>
+                          SMS gateway not configured · Pilot OTP: {pilotOtpHint}
+                        </Text>
+                      </View>
+                    )}
+                    <TextInput
+                      style={styles.textInput}
+                      value={otpInput}
+                      onChangeText={(t) =>
+                        setOtpInput(t.replace(/\D/g, '').slice(0, 6))
+                      }
+                      placeholder="Enter 6-digit OTP"
+                      placeholderTextColor={COLORS.textSecondary}
+                      keyboardType="numeric"
+                      maxLength={6}
+                    />
+                  </View>
+                )}
 
-              <TouchableOpacity
-                style={styles.primaryButton}
-                disabled={isSubmitting}
-                onPress={otpSent ? handleVerifyOtp : handleRequestOtp}
-                activeOpacity={0.88}
-              >
-                <Text style={styles.primaryButtonLabel}>
-                  {!otpSent
-                    ? 'Continue'
-                    : isSubmitting
-                    ? 'Signing in...'
-                    : authTab === 'staff'
-                    ? 'Verify & open staff terminal'
-                    : 'Verify & start shopping'}
-                </Text>
-              </TouchableOpacity>
+                <View style={styles.consentRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.consentCheckbox,
+                      legalAccepted && styles.consentCheckboxChecked,
+                    ]}
+                    onPress={() => {
+                      setLegalAccepted(!legalAccepted);
+                      setErrorMsg(null);
+                    }}
+                    activeOpacity={0.75}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: legalAccepted }}
+                  >
+                    {legalAccepted && (
+                      <Check
+                        size={14}
+                        color={COLORS.white}
+                        strokeWidth={ICON.strokeWidth}
+                      />
+                    )}
+                  </TouchableOpacity>
 
-              {otpSent && (
+                  <View style={styles.consentTextWrap}>
+                    <Text style={styles.consentText}>
+                      I agree to the{' '}
+                      <Text
+                        style={styles.consentLink}
+                        onPress={() => router.push('/legal?tab=terms')}
+                      >
+                        Terms & Conditions
+                      </Text>{' '}
+                      and{' '}
+                      <Text
+                        style={styles.consentLink}
+                        onPress={() => router.push('/legal?tab=privacy')}
+                      >
+                        Privacy Policy
+                      </Text>{' '}
+                      (incl. exit gate verification).
+                    </Text>
+                  </View>
+                </View>
+
+                {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
+
                 <TouchableOpacity
-                  style={styles.switchRoleLink}
-                  onPress={() => {
-                    setOtpSent(false);
-                    setOtpInput('');
-                  }}
+                  style={styles.primaryButton}
+                  disabled={isSubmitting}
+                  onPress={otpSent ? handleVerifyOtp : handleRequestOtp}
+                  activeOpacity={0.88}
                 >
-                  <Text style={styles.switchRoleText}>
-                    Change mobile number
+                  <Text style={styles.primaryButtonLabel}>
+                    {!otpSent
+                      ? isSubmitting
+                        ? 'Sending code...'
+                        : 'Continue'
+                      : isSubmitting
+                      ? 'Verifying...'
+                      : 'Verify & start shopping'}
                   </Text>
                 </TouchableOpacity>
-              )}
-            </View>
+
+                {otpSent && (
+                  <View style={styles.otpActionsRow}>
+                    <TouchableOpacity
+                      style={styles.switchRoleLink}
+                      disabled={isSubmitting}
+                      onPress={handleRequestOtp}
+                    >
+                      <Text style={styles.switchRoleText}>Resend OTP</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.switchRoleLink}
+                      onPress={() => {
+                        setOtpSent(false);
+                        setOtpInput('');
+                        setPilotOtpHint(null);
+                        setErrorMsg(null);
+                      }}
+                    >
+                      <Text style={styles.switchRoleText}>
+                        Change mobile number
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            )}
 
             <TouchableOpacity
               style={styles.switchRoleLink}
               onPress={() => {
                 setAuthTab(authTab === 'shopper' ? 'staff' : 'shopper');
                 setOtpSent(false);
+                setOtpInput('');
+                setPilotOtpHint(null);
                 setErrorMsg(null);
               }}
             >
@@ -485,10 +563,6 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   formSection: {
     gap: SPACING.page,
   },
-  twoColRow: {
-    flexDirection: 'row',
-    gap: SPACING.md,
-  },
   fieldGroup: {
     gap: SPACING.xs,
   },
@@ -497,6 +571,18 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontSize: TYPOGRAPHY.captionSize,
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.textSecondary,
+  },
+  pilotBanner: {
+    backgroundColor: COLORS.tagBg,
+    borderRadius: RADIUS.card,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+  },
+  pilotBannerText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.tagText,
   },
   textInput: {
     height: 48,
@@ -546,6 +632,11 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.white,
   },
+  otpActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   switchRoleLink: {
     minHeight: TOUCH_TARGET.min,
     alignItems: 'center',
@@ -590,45 +681,6 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.textSecondary,
     marginTop: 2,
-  },
-  walletCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    padding: SPACING.page,
-    marginBottom: SPACING.section,
-  },
-  walletCaption: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-    marginBottom: SPACING.xs,
-  },
-  walletBalance: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.titleSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.textPrimary,
-    marginBottom: SPACING.page,
-  },
-  topUpRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-  },
-  topUpChip: {
-    minHeight: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-    backgroundColor: COLORS.discountBg,
-    paddingHorizontal: SPACING.md,
-    borderRadius: RADIUS.card,
-  },
-  topUpChipText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.discountText,
   },
   plainListSection: {
     marginTop: SPACING.section,

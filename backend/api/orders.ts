@@ -14,6 +14,7 @@ import {
   computeBackendPromoDiscount,
   BackendExitPass,
 } from '../db/database';
+import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
 
 function computeCheckoutTrustDelta(
   securityFlags: any[] = [],
@@ -37,7 +38,7 @@ function computeCheckoutTrustDelta(
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -45,7 +46,7 @@ export default async function handler(req: any, res: any) {
 
   if (req.method === 'GET') {
     const orderId = String(req.query?.orderId || '').trim();
-    const phone = String(req.query?.phone || '').trim();
+    const phone = String(req.query?.phone || '').replace(/\D/g, '').slice(-10);
 
     if (orderId) {
       const pass = await dbGetOrder(orderId);
@@ -59,7 +60,25 @@ export default async function handler(req: any, res: any) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
     }
 
-    const recentOrders = await dbGetRecentOrders(phone || undefined);
+    if (!phone) {
+      const staffSession = requireStaffSession(req, res);
+      if (!staffSession) return;
+      const recentOrders = await dbGetRecentOrders();
+      return res.status(200).json({ ok: true, orders: recentOrders });
+    }
+
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Authentication required to view order history.',
+      });
+    }
+    if (session.role !== 'STORE_STAFF' && session.phone !== phone) {
+      return res.status(403).json({ ok: false, error: 'Access denied' });
+    }
+
+    const recentOrders = await dbGetRecentOrders(phone);
     return res.status(200).json({ ok: true, orders: recentOrders });
   }
 
@@ -70,7 +89,7 @@ export default async function handler(req: any, res: any) {
   if (action === 'checkout') {
     const {
       storeName,
-      paymentMethod = 'ExpressWallet',
+      paymentMethod = 'Pay at Counter',
       customerName = 'Verified Shopper',
       customerPhone = '9820411290',
       cart1Items = [],
@@ -151,17 +170,15 @@ export default async function handler(req: any, res: any) {
     const forceCounter = Boolean(
       body.requiresCounterCheckout || updatedTrustScore < 40
     );
-    const resolvedPaymentMethod = forceCounter ? 'Pay at Counter' : paymentMethod;
 
-    if (!forceCounter && resolvedPaymentMethod === 'ExpressWallet' && user) {
-      if (user.walletBalance < totalPrice) {
-        return res.status(400).json({
-          ok: false,
-          error: `Insufficient wallet balance (₹${user.walletBalance})`,
-        });
-      }
-      user.walletBalance -= totalPrice;
+    if (!forceCounter) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Direct checkout disabled. Complete payment via Razorpay.',
+      });
     }
+
+    const resolvedPaymentMethod = 'Pay at Counter';
 
     if (user) {
       user.trustScore = updatedTrustScore;
@@ -250,7 +267,10 @@ export default async function handler(req: any, res: any) {
   }
 
   if (action === 'approve-exit') {
-    const { orderId, staffId = 'EMP-101' } = body;
+    const staffSession = requireStaffSession(req, res);
+    if (!staffSession) return;
+    const { orderId } = body;
+    const staffId = staffSession.employeeId || 'EMP-101';
     const updated = await dbMarkOrderVerified(String(orderId || ''), String(staffId));
     if (!updated) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
@@ -259,6 +279,8 @@ export default async function handler(req: any, res: any) {
   }
 
   if (action === 'send-to-counter') {
+    const staffSession = requireStaffSession(req, res);
+    if (!staffSession) return;
     const { orderId } = body;
     const updated = await dbSendOrderToCounter(String(orderId || ''));
     if (!updated) {
@@ -268,12 +290,14 @@ export default async function handler(req: any, res: any) {
   }
 
   if (action === 'verify-physical-bill') {
+    const staffSession = requireStaffSession(req, res);
+    if (!staffSession) return;
     const {
       orderId,
       physicalBillRef,
       resolutionType = 'COUNTER_HANDOFF_PAID',
-      staffId = 'EMP-101',
     } = body;
+    const staffId = staffSession.employeeId || 'EMP-101';
     const updated = await dbVerifyOrderWithPhysicalBill({
       orderId: String(orderId || ''),
       physicalBillRef:
@@ -289,6 +313,8 @@ export default async function handler(req: any, res: any) {
   }
 
   if (action === 'reverse-spot-scan') {
+    const staffSession = requireStaffSession(req, res);
+    if (!staffSession) return;
     const { orderId, scannedBarcode, fallbackPass } = body;
     const pass = (await dbGetOrder(orderId)) || fallbackPass;
     const catItem = await dbGetProductByBarcode(String(scannedBarcode || '').trim());

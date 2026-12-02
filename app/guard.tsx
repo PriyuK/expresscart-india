@@ -166,6 +166,7 @@ export default function GuardAuditScreen() {
   const {
     isDarkMode,
     userProfile,
+    sessionToken,
     logoutUser,
     catalogCache,
     syncStoreCatalogApi,
@@ -222,7 +223,7 @@ export default function GuardAuditScreen() {
   const [formOfferType, setFormOfferType] = useState<OfferType>('NONE');
   const [invFeedback, setInvFeedback] = useState<string | null>(null);
 
-  const isStaff = userProfile?.role === 'STORE_STAFF';
+  const isStaff = userProfile?.role === 'STORE_STAFF' && Boolean(sessionToken);
 
   useEffect(() => {
     if (isStaff) {
@@ -1233,14 +1234,14 @@ export default function GuardAuditScreen() {
                     <View
                       style={{
                         backgroundColor: COLORS.dangerBg,
-                        borderRadius: RADIUS.md,
+                        borderRadius: RADIUS.card,
                         padding: SPACING.md,
                         marginBottom: SPACING.sm,
                       }}
                     >
                       <Text
                         style={{
-                          color: COLORS.dangerText,
+                          color: COLORS.danger,
                           fontFamily: FONTS.sans,
                           fontSize: TYPOGRAPHY.captionSize,
                           fontWeight: TYPOGRAPHY.weightSemibold,

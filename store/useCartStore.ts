@@ -8,7 +8,11 @@ import {
   STORE_CATALOG,
   calculateOfflinePromoDiscount,
 } from '../data/mockStoreCatalog';
-import { callBackendApi } from '../utils/apiClient';
+import {
+  callBackendApi,
+  callAuthApi,
+  setApiAuthToken,
+} from '../utils/apiClient';
 
 export type UserRole = 'SHOPPER' | 'STORE_STAFF';
 
@@ -126,7 +130,6 @@ export interface ExitPassPayload {
 }
 
 export const COUNTER_CHECKOUT_TRUST_THRESHOLD = 40;
-const VALID_STORE_PASSCODES = ['1234', '2468', '9999'];
 
 interface CartState {
   // Theme State
@@ -143,19 +146,24 @@ interface CartState {
 
   // User Auth & Role State
   userProfile: UserProfile | null;
-  loginWithOtp: (name: string, phone: string, aadhaarLast4?: string) => void;
+  sessionToken: string | null;
+  isManager: boolean;
+  requestShopperOtp: (phone: string) => Promise<{
+    ok: boolean;
+    deliveryMode?: string;
+    pilotOtp?: string;
+    error?: string;
+  }>;
+  loginWithOtp: (
+    name: string,
+    phone: string,
+    otp: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   loginAsStaff: (params: {
-    name: string;
-    phone: string;
     employeeId: string;
-    storePasscode: string;
-    assignedStore?: string;
+    staffPin: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   logoutUser: () => void;
-  linkAadhaarKyc: (last4: string) => void;
-  topUpWallet: (amount: number) => void;
-  deductWallet: (amount: number) => boolean;
-  adjustTrustScore: (delta: number) => void;
 
   // Store & Entrance Offline Sync State
   activeStore: string;
@@ -297,191 +305,148 @@ export const useCartStore = create<CartState>()(
         }),
       backendConnected: true,
       userProfile: null,
+      sessionToken: null,
+      isManager: false,
 
-      loginWithOtp: (name: string, phone: string, aadhaarLast4?: string) => {
+      requestShopperOtp: async (phone: string) => {
         const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-        const optimisticProfile: UserProfile = {
-          name: name.trim() || 'Express Shopper',
-          phone: cleanPhone,
-          role: 'SHOPPER',
-          isVerified: true,
-          aadhaarLast4: aadhaarLast4
-            ? aadhaarLast4.replace(/\D/g, '').slice(-4)
-            : undefined,
-          trustScore: aadhaarLast4 ? 98 : 94,
-          walletBalance: 1500,
-          verifiedAt: new Date().toISOString(),
-        };
-        set({ userProfile: optimisticProfile });
-
-        callBackendApi('/api/auth', {
-          method: 'POST',
-          body: {
-            action: 'verify-otp',
-            name: optimisticProfile.name,
-            phone: cleanPhone,
-            role: 'SHOPPER',
-            otp: '4821',
-            aadhaarLast4: optimisticProfile.aadhaarLast4,
-          },
-          isOfflineDeadZone: get().isOfflineDeadZone,
-        }).then((res) => {
-          if (res?.ok && res.userProfile) {
-            set({
-              userProfile: { ...res.userProfile, role: 'SHOPPER' },
-              backendConnected: true,
-            });
-          }
-        });
-      },
-
-      loginAsStaff: async ({
-        name,
-        phone,
-        employeeId,
-        storePasscode,
-        assignedStore,
-      }) => {
-        const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-        const cleanEmp = employeeId.trim().toUpperCase();
-        const cleanPass = storePasscode.trim();
-
-        if (!cleanEmp) {
-          return { ok: false, error: 'Employee ID is required' };
-        }
-        if (!VALID_STORE_PASSCODES.includes(cleanPass)) {
+        if (cleanPhone.length !== 10) {
           return {
             ok: false,
-            error: 'Invalid Store Authorization Passcode',
+            error: 'Please enter a valid 10-digit mobile number.',
           };
         }
 
-        const staffProfile: UserProfile = {
-          name: name.trim() || 'Store Security Associate',
-          phone: cleanPhone,
-          role: 'STORE_STAFF',
-          employeeId: cleanEmp,
-          assignedStore: assignedStore || get().activeStore,
-          isVerified: true,
-          trustScore: 100,
-          walletBalance: 0,
-          verifiedAt: new Date().toISOString(),
+        const res = await callAuthApi<{
+          ok: boolean;
+          deliveryMode?: string;
+          pilotOtp?: string;
+          error?: string;
+        }>({
+          method: 'POST',
+          body: {
+            action: 'send-otp',
+            phone: cleanPhone,
+          },
+        });
+
+        if (!res.ok || !res.data?.ok) {
+          return {
+            ok: false,
+            error: res.error || 'Could not send OTP. Please try again.',
+          };
+        }
+
+        set({ backendConnected: true });
+        return {
+          ok: true,
+          deliveryMode: res.data.deliveryMode,
+          pilotOtp: res.data.pilotOtp,
         };
+      },
 
-        set({ userProfile: staffProfile });
+      loginWithOtp: async (name: string, phone: string, otp: string) => {
+        const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+        const cleanOtp = otp.trim();
+        if (cleanPhone.length !== 10) {
+          return {
+            ok: false,
+            error: 'Please enter a valid 10-digit mobile number.',
+          };
+        }
+        if (!/^\d{6}$/.test(cleanOtp)) {
+          return {
+            ok: false,
+            error: 'Please enter the 6-digit OTP code.',
+          };
+        }
 
-        const res = await callBackendApi('/api/auth', {
+        const res = await callAuthApi<{
+          ok: boolean;
+          userProfile?: UserProfile;
+          sessionToken?: string;
+          error?: string;
+        }>({
           method: 'POST',
           body: {
             action: 'verify-otp',
-            name: staffProfile.name,
+            name: name.trim() || 'Express Shopper',
             phone: cleanPhone,
-            role: 'STORE_STAFF',
-            employeeId: cleanEmp,
-            storePasscode: cleanPass,
-            assignedStore: staffProfile.assignedStore,
-            otp: '4821',
+            otp: cleanOtp,
           },
-          isOfflineDeadZone: get().isOfflineDeadZone,
         });
 
-        if (res?.ok && res.userProfile) {
-          set({
-            userProfile: { ...res.userProfile, role: 'STORE_STAFF' },
-            backendConnected: true,
-          });
+        if (!res.ok || !res.data?.ok || !res.data.userProfile || !res.data.sessionToken) {
+          return {
+            ok: false,
+            error: res.error || 'OTP verification failed.',
+          };
         }
 
+        setApiAuthToken(res.data.sessionToken);
+        set({
+          userProfile: { ...res.data.userProfile, role: 'SHOPPER' },
+          sessionToken: res.data.sessionToken,
+          isManager: false,
+          backendConnected: true,
+        });
+        return { ok: true };
+      },
+
+      loginAsStaff: async ({ employeeId, staffPin }) => {
+        const cleanEmp = employeeId.trim().toUpperCase();
+        const cleanPin = staffPin.trim();
+
+        if (!cleanEmp) {
+          return { ok: false, error: 'Employee ID is required.' };
+        }
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+          return {
+            ok: false,
+            error: 'Enter your 4 to 6 digit Staff PIN.',
+          };
+        }
+
+        const res = await callAuthApi<{
+          ok: boolean;
+          userProfile?: UserProfile;
+          sessionToken?: string;
+          isManager?: boolean;
+          error?: string;
+        }>({
+          method: 'POST',
+          body: {
+            action: 'staff-login',
+            employeeId: cleanEmp,
+            staffPin: cleanPin,
+          },
+        });
+
+        if (!res.ok || !res.data?.ok || !res.data.userProfile || !res.data.sessionToken) {
+          return {
+            ok: false,
+            error: res.error || 'Invalid Employee ID or Staff PIN.',
+          };
+        }
+
+        setApiAuthToken(res.data.sessionToken);
+        set({
+          userProfile: { ...res.data.userProfile, role: 'STORE_STAFF' },
+          sessionToken: res.data.sessionToken,
+          isManager: Boolean(res.data.isManager),
+          backendConnected: true,
+        });
         return { ok: true };
       },
 
       logoutUser: () => {
+        setApiAuthToken(null);
         set({
           userProfile: null,
+          sessionToken: null,
+          isManager: false,
           familySession: null,
           activeCartSlot: 1,
-        });
-      },
-
-      linkAadhaarKyc: (last4: string) => {
-        const current = get().userProfile;
-        if (!current) return;
-        const cleanLast4 = last4.replace(/\D/g, '').slice(-4);
-        set({
-          userProfile: {
-            ...current,
-            aadhaarLast4: cleanLast4,
-            trustScore: Math.min(100, current.trustScore + 4),
-          },
-        });
-        callBackendApi('/api/auth', {
-          method: 'POST',
-          body: {
-            action: 'link-kyc',
-            phone: current.phone,
-            aadhaarLast4: cleanLast4,
-          },
-          isOfflineDeadZone: get().isOfflineDeadZone,
-        }).then((res) => {
-          if (res?.ok && res.userProfile) {
-            set({ userProfile: res.userProfile, backendConnected: true });
-          }
-        });
-      },
-
-      topUpWallet: (amount: number) => {
-        const current = get().userProfile;
-        if (!current || amount <= 0) return;
-        set({
-          userProfile: {
-            ...current,
-            walletBalance: current.walletBalance + amount,
-          },
-        });
-        callBackendApi('/api/auth', {
-          method: 'POST',
-          body: {
-            action: 'topup-wallet',
-            phone: current.phone,
-            amount,
-          },
-          isOfflineDeadZone: get().isOfflineDeadZone,
-        }).then((res) => {
-          if (res?.ok && res.userProfile) {
-            set({ userProfile: res.userProfile, backendConnected: true });
-          }
-        });
-      },
-
-      deductWallet: (amount: number): boolean => {
-        const current = get().userProfile;
-        if (!current || current.walletBalance < amount) return false;
-        set({
-          userProfile: {
-            ...current,
-            walletBalance: current.walletBalance - amount,
-          },
-        });
-        return true;
-      },
-
-      adjustTrustScore: (delta: number) => {
-        const current = get().userProfile;
-        if (!current) return;
-        set({
-          userProfile: {
-            ...current,
-            trustScore: Math.max(0, Math.min(100, current.trustScore + delta)),
-          },
-        });
-        callBackendApi('/api/auth', {
-          method: 'POST',
-          body: {
-            action: 'adjust-trust',
-            phone: current.phone,
-            trustDelta: delta,
-          },
-          isOfflineDeadZone: get().isOfflineDeadZone,
         });
       },
 
@@ -1045,11 +1010,12 @@ export const useCartStore = create<CartState>()(
 
       fetchOrderHistory: async () => {
         const state = get();
-        const phone = state.userProfile?.phone;
+        if (!state.sessionToken || !state.userProfile) return;
+        const phone = state.userProfile.phone;
         const res = await callBackendApi('/api/orders', {
           method: 'GET',
           query:
-            state.userProfile?.role === 'STORE_STAFF'
+            state.userProfile.role === 'STORE_STAFF'
               ? {}
               : phone
               ? { phone }
@@ -1353,13 +1319,11 @@ export const useCartStore = create<CartState>()(
           });
         }
 
-        const forceCounter = Boolean(
-          options?.requiresCounterCheckout ||
-            updatedTrustScore < COUNTER_CHECKOUT_TRUST_THRESHOLD
-        );
-        const resolvedPaymentMethod = forceCounter
-          ? 'Pay at Counter'
-          : paymentMethod;
+        const forceCounter = true;
+        const resolvedPaymentMethod =
+          options?.requiresCounterCheckout === false
+            ? paymentMethod
+            : 'Pay at Counter';
 
         const auditItems = get().getAuditItems();
 
@@ -1471,6 +1435,9 @@ export const useCartStore = create<CartState>()(
     {
       name: 'expresscart-india-storage',
       storage: createJSONStorage(() => AsyncStorage),
+      onRehydrateStorage: () => (state) => {
+        setApiAuthToken(state?.sessionToken || null);
+      },
     }
   )
 );

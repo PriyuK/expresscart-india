@@ -18,7 +18,6 @@ import {
   Users,
   Check,
   Receipt,
-  Wallet,
   HelpCircle,
   LogOut,
   X,
@@ -58,6 +57,7 @@ export default function LandingScreen() {
     isDarkMode,
     toggleDarkMode,
     userProfile,
+    sessionToken,
     logoutUser,
     activeStore,
     setActiveStore,
@@ -140,7 +140,7 @@ export default function LandingScreen() {
   }, [COLORS.pageBg]);
 
   const isOffline = isOfflineDeadZone || browserOffline;
-  const isSignedIn = Boolean(userProfile?.isVerified);
+  const isSignedIn = Boolean(userProfile?.isVerified && sessionToken);
 
   const combinedItems = getCombinedCartItems();
   const totalItemsInCart = combinedItems.reduce((sum, i) => sum + i.quantity, 0);
@@ -735,31 +735,6 @@ export default function LandingScreen() {
                   strokeWidth={ICON.strokeWidth}
                 />
                 <Text style={styles.menuItemLabel}>Passes</Text>
-                <ChevronRight
-                  size={ICON.size}
-                  color={COLORS.textSecondary}
-                  strokeWidth={ICON.strokeWidth}
-                />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.modalListRow, styles.modalListRowDivider]}
-                onPress={() => {
-                  setShowProfileMenu(false);
-                  router.push('/auth');
-                }}
-                activeOpacity={0.7}
-              >
-                <Wallet
-                  size={ICON.size}
-                  color={COLORS.text}
-                  strokeWidth={ICON.strokeWidth}
-                />
-                <Text style={styles.menuItemLabel}>
-                  {isSignedIn
-                    ? `Wallet · ₹${userProfile?.walletBalance ?? 0}`
-                    : 'Wallet'}
-                </Text>
                 <ChevronRight
                   size={ICON.size}
                   color={COLORS.textSecondary}
