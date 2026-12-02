@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   StyleSheet,
   Text,
@@ -55,6 +55,7 @@ export default function ShopScreen() {
     activeCartSlot,
     setActiveCartSlot,
     familySession,
+    syncFamilyRoomWithBackend,
     duplicateFamilyAlert,
     clearDuplicateFamilyAlert,
     isOfflineDeadZone,
@@ -79,6 +80,15 @@ export default function ShopScreen() {
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!familySession?.isActive || isOfflineDeadZone) return;
+    syncFamilyRoomWithBackend(false).catch(() => {});
+    const timer = setInterval(() => {
+      syncFamilyRoomWithBackend(false).catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [familySession?.isActive, familySession?.pinCode, isOfflineDeadZone, syncFamilyRoomWithBackend]);
 
   const catalogByBarcode = useMemo(() => {
     const map: Record<string, CatalogItem> = { ...CATALOG_BY_BARCODE };
@@ -290,7 +300,7 @@ export default function ShopScreen() {
               </TouchableOpacity>
             </View>
             <Text style={styles.familyCodeCaption}>
-              Code {familySession.pinCode}
+              Live sync · PIN {familySession.pinCode}
             </Text>
           </View>
         )}

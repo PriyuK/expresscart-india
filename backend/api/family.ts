@@ -11,20 +11,36 @@ export default async function handler(req: any, res: any) {
 
   if (req.method === 'GET') {
     const pinCode = String(req.query?.pinCode || '').replace(/\D/g, '').slice(0, 4);
+    if (!/^\d{4}$/.test(pinCode)) {
+      return res.status(400).json({ ok: false, error: 'Enter a valid 4-digit Family PIN.' });
+    }
     const room = await dbGetFamilyRoom(pinCode);
-    if (!room) {
-      return res.status(404).json({ ok: false, error: 'Family session PIN not found' });
+    if (!room || !room.session?.isActive) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Invalid or expired 4-digit Family PIN.',
+      });
     }
     return res.status(200).json({ ok: true, room });
   }
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-  const { action, pinCode, hostName, hostPhone, memberName, cart1Items, cart2Items } = body;
+  const { action, pinCode, hostName, hostPhone, memberName, cart1Items, cart2Items, activeSlot } = body;
 
   if (action === 'create') {
-    const cleanPin =
-      String(pinCode || '').replace(/\D/g, '').slice(0, 4) ||
-      String(Math.floor(1000 + Math.random() * 9000));
+    const requestedPin = String(pinCode || '').replace(/\D/g, '').slice(0, 4);
+    let cleanPin = /^\d{4}$/.test(requestedPin)
+      ? requestedPin
+      : String(Math.floor(1000 + Math.random() * 9000));
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const existing = await dbGetFamilyRoom(cleanPin);
+      if (!existing || !existing.session?.isActive) {
+        break;
+      }
+      cleanPin = String(Math.floor(1000 + Math.random() * 9000));
+    }
+
     const room: BackendFamilyRoom = {
       session: {
         sessionId: `FAM-${cleanPin}`,
@@ -45,44 +61,71 @@ export default async function handler(req: any, res: any) {
   }
 
   if (action === 'join') {
-    const cleanPin = String(pinCode || '4829').replace(/\D/g, '').slice(0, 4);
-    let room = await dbGetFamilyRoom(cleanPin);
-    if (!room) {
-      room = {
-        session: {
-          sessionId: `FAM-${cleanPin}`,
-          pinCode: cleanPin,
-          hostName: hostName || 'Primary Host (Cart #1)',
-          hostPhone: hostPhone || '9820411290',
-          memberName: memberName || 'Family Member (Cart #2)',
-          isActive: true,
-          createdAt: new Date().toLocaleTimeString(),
-        },
-        cart1Items: [],
-        cart2Items: [],
-        updatedAt: new Date().toISOString(),
-      };
-    } else if (memberName) {
-      room.session.memberName = memberName;
-      room.updatedAt = new Date().toISOString();
+    const cleanPin = String(pinCode || '').replace(/\D/g, '').slice(0, 4);
+    if (!/^\d{4}$/.test(cleanPin)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Enter a valid 4-digit Family PIN.',
+      });
     }
+    const room = await dbGetFamilyRoom(cleanPin);
+    if (!room || !room.session?.isActive) {
+      return res.status(404).json({
+        ok: false,
+        error:
+          'Invalid or expired 4-digit Family PIN. Ask the host to share their active PIN.',
+      });
+    }
+    if (memberName) {
+      room.session.memberName = String(memberName).trim();
+    }
+    room.updatedAt = new Date().toISOString();
     const saved = await dbUpsertFamilyRoom(cleanPin, room);
     return res.status(200).json({ ok: true, room: saved });
   }
 
   if (action === 'sync') {
     const cleanPin = String(pinCode || '').replace(/\D/g, '').slice(0, 4);
-    const room = await dbGetFamilyRoom(cleanPin);
-    if (!room) {
-      return res.status(404).json({ ok: false, error: 'Family room not found' });
+    if (!/^\d{4}$/.test(cleanPin)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Enter a valid 4-digit Family PIN.',
+      });
     }
-    if (Array.isArray(cart1Items)) room.cart1Items = cart1Items;
-    if (Array.isArray(cart2Items)) room.cart2Items = cart2Items;
+    const room = await dbGetFamilyRoom(cleanPin);
+    if (!room || !room.session?.isActive) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Family session is no longer active.',
+      });
+    }
+
+    if (activeSlot === 1 && Array.isArray(cart1Items)) {
+      room.cart1Items = cart1Items;
+    } else if (activeSlot === 2 && Array.isArray(cart2Items)) {
+      room.cart2Items = cart2Items;
+    } else {
+      if (Array.isArray(cart1Items)) room.cart1Items = cart1Items;
+      if (Array.isArray(cart2Items)) room.cart2Items = cart2Items;
+    }
+
     room.updatedAt = new Date().toISOString();
     const saved = await dbUpsertFamilyRoom(cleanPin, room);
     return res.status(200).json({ ok: true, room: saved });
   }
 
+  if (action === 'close') {
+    const cleanPin = String(pinCode || '').replace(/\D/g, '').slice(0, 4);
+    if (/^\d{4}$/.test(cleanPin)) {
+      const room = await dbGetFamilyRoom(cleanPin);
+      if (room) {
+        room.session.isActive = false;
+        room.updatedAt = new Date().toISOString();
+        await dbUpsertFamilyRoom(cleanPin, room);
+      }
+    }
+    return res.status(200).json({ ok: true });
+  }
+
   return res.status(400).json({ ok: false, error: 'Unsupported family action' });
 }
-

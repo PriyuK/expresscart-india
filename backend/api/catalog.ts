@@ -226,6 +226,19 @@ export default async function handler(req: any, res: any) {
           error: 'Valid store latitude and longitude are required.',
         });
       }
+      const cleanGstin = String(rawStore.gstin || '')
+        .trim()
+        .toUpperCase();
+      if (
+        cleanGstin &&
+        !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanGstin)
+      ) {
+        return res.status(400).json({
+          ok: false,
+          error:
+            'Invalid GSTIN format. Must be a 15-character Indian GSTIN (e.g. 27AADCD1234F1Z5).',
+        });
+      }
       const storeToSave: BackendStoreBranch = {
         id: String(rawStore.id || '').trim() || buildStoreSlugId(cleanName),
         name: cleanName,
@@ -235,6 +248,7 @@ export default async function handler(req: any, res: any) {
         lane: String(rawStore.lane || 'Express Gate A').trim(),
         latitude,
         longitude,
+        gstin: cleanGstin || undefined,
         catalogVersion:
           String(rawStore.catalogVersion || '').trim() ||
           `v${new Date().toISOString().slice(0, 10)}`,

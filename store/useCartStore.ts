@@ -86,6 +86,7 @@ export interface ExitPassPayload {
   type: 'EXPRESSCART_EXIT_PASS';
   orderId: string;
   storeName: string;
+  storeGstin?: string;
   timestamp: string;
   upiRef: string;
   paymentMethod?: string;
@@ -235,9 +236,16 @@ interface CartState {
   lastScannedItem: CartItem | null;
   duplicateFamilyAlert: string | null;
   setActiveCartSlot: (slot: 1 | 2) => void;
-  startFamilySession: (memberName?: string) => FamilySession;
-  joinFamilySession: (pinCode: string, memberName?: string) => FamilySession;
-  syncFamilyRoomWithBackend: () => Promise<void>;
+  startFamilySession: (memberName?: string) => Promise<{
+    ok: boolean;
+    session?: FamilySession;
+    error?: string;
+  }>;
+  joinFamilySession: (
+    pinCode: string,
+    memberName?: string
+  ) => Promise<{ ok: boolean; session?: FamilySession; error?: string }>;
+  syncFamilyRoomWithBackend: (pushActiveSlot?: boolean) => Promise<void>;
   leaveFamilySession: () => void;
   simulateFamilyMemberScan: (barcode?: string) => CartItem | null;
   clearDuplicateFamilyAlert: () => void;
@@ -265,7 +273,16 @@ interface CartState {
   lastExitPass: ExitPassPayload | null;
   orderHistory: ExitPassPayload[];
   fetchOrderHistory: () => Promise<void>;
-  markOrderExitVerified: (orderId: string, staffId?: string) => Promise<void>;
+  markOrderExitVerified: (
+    orderId: string,
+    staffId?: string,
+    options?: { overrideExpired?: boolean }
+  ) => Promise<{
+    ok: boolean;
+    code?: string;
+    exitPass?: ExitPassPayload;
+    error?: string;
+  }>;
   sendOrderToCounter: (orderId: string, staffId?: string) => Promise<void>;
   verifyOrderWithPhysicalBill: (params: {
     orderId: string;
@@ -931,126 +948,220 @@ export const useCartStore = create<CartState>()(
 
       setActiveCartSlot: (slot: 1 | 2) => set({ activeCartSlot: slot }),
 
-      startFamilySession: (memberName = 'Family Cart #2'): FamilySession => {
+      startFamilySession: async (memberName = 'Family Cart #2') => {
         const state = get();
         const profile = state.userProfile;
-        const pinCode = String(Math.floor(1000 + Math.random() * 9000));
-        const session: FamilySession = {
-          sessionId: `FAM-${pinCode}`,
-          pinCode,
-          hostName: profile?.name || 'Primary Shopper (Cart #1)',
-          hostPhone: profile?.phone || '9820411290',
-          memberName,
-          isActive: true,
-          createdAt: new Date().toLocaleTimeString(),
-        };
-        set({ familySession: session });
-
-        callBackendApi('/api/family', {
+        if (state.isOfflineDeadZone) {
+          return {
+            ok: false,
+            error: 'Connect to the network to create a shared family PIN.',
+          };
+        }
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          room?: { session: FamilySession };
+        }>('/api/family', {
           method: 'POST',
           body: {
             action: 'create',
-            pinCode,
-            hostName: session.hostName,
-            hostPhone: session.hostPhone,
+            hostName: profile?.name || 'Primary Shopper (Cart #1)',
+            hostPhone: profile?.phone || '9820411290',
             memberName,
             cart1Items: state.items,
             cart2Items: state.familySecondaryItems,
           },
           isOfflineDeadZone: state.isOfflineDeadZone,
-        }).then((res) => {
-          if (res?.ok && res.room?.session) {
-            set({ familySession: res.room.session, backendConnected: true });
-          }
         });
 
-        return session;
+        if (!res.ok || !res.data?.ok || !res.data.room?.session) {
+          return {
+            ok: false,
+            error: res.error || 'Could not create family room. Try again.',
+          };
+        }
+
+        const session = res.data.room.session;
+        set({
+          familySession: session,
+          activeCartSlot: 1,
+          backendConnected: true,
+        });
+        return { ok: true, session };
       },
 
-      joinFamilySession: (
+      joinFamilySession: async (
         pinCode: string,
         memberName = 'Family Member (Cart #2)'
-      ): FamilySession => {
+      ) => {
         const state = get();
         const profile = state.userProfile;
-        const cleanPin = pinCode.replace(/\D/g, '').slice(0, 4) || '4829';
-        const session: FamilySession = {
-          sessionId: `FAM-${cleanPin}`,
-          pinCode: cleanPin,
-          hostName: profile?.name || 'Primary Host (Cart #1)',
-          hostPhone: profile?.phone || '9820411290',
-          memberName,
-          isActive: true,
-          createdAt: new Date().toLocaleTimeString(),
-        };
-        set({ familySession: session });
+        const cleanPin = pinCode.replace(/\D/g, '').slice(0, 4);
+        if (!/^\d{4}$/.test(cleanPin)) {
+          return { ok: false, error: 'Enter a valid 4-digit PIN.' };
+        }
+        if (state.isOfflineDeadZone) {
+          return {
+            ok: false,
+            error: 'Connect to the network to join a family cart.',
+          };
+        }
 
-        callBackendApi('/api/family', {
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          room?: {
+            session: FamilySession;
+            cart1Items?: CartItem[];
+            cart2Items?: CartItem[];
+          };
+        }>('/api/family', {
           method: 'POST',
           body: {
             action: 'join',
             pinCode: cleanPin,
-            hostName: session.hostName,
-            hostPhone: session.hostPhone,
-            memberName,
+            memberName: profile?.name || memberName,
           },
           isOfflineDeadZone: state.isOfflineDeadZone,
-        }).then((res) => {
-          if (res?.ok && res.room) {
+        });
+
+        if (!res.ok || !res.data?.ok || !res.data.room?.session) {
+          return {
+            ok: false,
+            error:
+              res.error ||
+              'Invalid or expired 4-digit Family PIN. Check the PIN and try again.',
+          };
+        }
+
+        const room = res.data.room;
+        set({
+          familySession: room.session,
+          activeCartSlot: 2,
+          items: Array.isArray(room.cart1Items) ? room.cart1Items : [],
+          familySecondaryItems: Array.isArray(room.cart2Items)
+            ? room.cart2Items
+            : [],
+          backendConnected: true,
+        });
+
+        return { ok: true, session: room.session };
+      },
+
+      syncFamilyRoomWithBackend: async (pushActiveSlot = false) => {
+        const state = get();
+        if (!state.familySession?.pinCode || state.isOfflineDeadZone) return;
+
+        if (pushActiveSlot) {
+          const slot = state.activeCartSlot || 1;
+          const res = await callBackendApiWithResult<{
+            ok: boolean;
+            room?: {
+              session: FamilySession;
+              cart1Items?: CartItem[];
+              cart2Items?: CartItem[];
+            };
+          }>('/api/family', {
+            method: 'POST',
+            body: {
+              action: 'sync',
+              pinCode: state.familySession.pinCode,
+              activeSlot: slot,
+              cart1Items: slot === 1 ? state.items : undefined,
+              cart2Items: slot === 2 ? state.familySecondaryItems : undefined,
+            },
+            isOfflineDeadZone: state.isOfflineDeadZone,
+          });
+          if (res.status === 404) {
+            set({ familySession: null, activeCartSlot: 1 });
+            return;
+          }
+          if (res.ok && res.data?.room) {
+            const room = res.data.room;
             set({
-              familySession: res.room.session,
-              items:
-                Array.isArray(res.room.cart1Items) && res.room.cart1Items.length > 0
-                  ? res.room.cart1Items
-                  : get().items,
-              familySecondaryItems:
-                Array.isArray(res.room.cart2Items) && res.room.cart2Items.length > 0
-                  ? res.room.cart2Items
-                  : get().familySecondaryItems,
+              familySession: room.session,
+              ...(slot === 1
+                ? {
+                    familySecondaryItems: Array.isArray(room.cart2Items)
+                      ? room.cart2Items
+                      : state.familySecondaryItems,
+                  }
+                : {
+                    items: Array.isArray(room.cart1Items)
+                      ? room.cart1Items
+                      : state.items,
+                  }),
               backendConnected: true,
             });
           }
-        });
+          return;
+        }
 
-        return session;
-      },
-
-      syncFamilyRoomWithBackend: async () => {
-        const state = get();
-        if (!state.familySession?.pinCode || state.isOfflineDeadZone) return;
-        const res = await callBackendApi('/api/family', {
-          method: 'POST',
-          body: {
-            action: 'sync',
-            pinCode: state.familySession.pinCode,
-            cart1Items: state.items,
-            cart2Items: state.familySecondaryItems,
-          },
+        const pullRes = await callBackendApiWithResult<{
+          ok: boolean;
+          room?: {
+            session: FamilySession;
+            cart1Items?: CartItem[];
+            cart2Items?: CartItem[];
+          };
+        }>('/api/family', {
+          method: 'GET',
+          query: { pinCode: state.familySession.pinCode },
           isOfflineDeadZone: state.isOfflineDeadZone,
         });
-        if (res?.ok && res.room) {
+
+        if (pullRes.status === 404) {
+          set({ familySession: null, activeCartSlot: 1 });
+          return;
+        }
+        if (pullRes.ok && pullRes.data?.room) {
+          const room = pullRes.data.room;
+          const slot = get().activeCartSlot || 1;
           set({
-            items: res.room.cart1Items || state.items,
-            familySecondaryItems: res.room.cart2Items || state.familySecondaryItems,
+            familySession: room.session,
+            ...(slot === 1
+              ? {
+                  familySecondaryItems: Array.isArray(room.cart2Items)
+                    ? room.cart2Items
+                    : get().familySecondaryItems,
+                }
+              : {
+                  items: Array.isArray(room.cart1Items)
+                    ? room.cart1Items
+                    : get().items,
+                }),
             backendConnected: true,
           });
         }
       },
 
-      leaveFamilySession: () =>
+      leaveFamilySession: () => {
+        const state = get();
+        if (
+          state.familySession?.pinCode &&
+          state.activeCartSlot === 1 &&
+          !state.isOfflineDeadZone
+        ) {
+          callBackendApi('/api/family', {
+            method: 'POST',
+            body: {
+              action: 'close',
+              pinCode: state.familySession.pinCode,
+            },
+          });
+        }
         set({
           familySession: null,
           activeCartSlot: 1,
           familySecondaryItems: [],
           duplicateFamilyAlert: null,
-        }),
+        });
+      },
 
       clearDuplicateFamilyAlert: () => set({ duplicateFamilyAlert: null }),
 
       simulateFamilyMemberScan: (barcode?: string): CartItem | null => {
         const state = get();
-        if (!state.familySession) {
-          state.startFamilySession('Family Cart #2');
+        if (!state.familySession?.isActive) {
+          return null;
         }
         const sampleBarcodes = [
           '8901052014019',
@@ -1208,7 +1319,7 @@ export const useCartStore = create<CartState>()(
         }
 
         if (get().familySession?.isActive) {
-          get().syncFamilyRoomWithBackend();
+          get().syncFamilyRoomWithBackend(true);
         }
 
         return true;
@@ -1234,7 +1345,7 @@ export const useCartStore = create<CartState>()(
           }));
         }
         if (get().familySession?.isActive) {
-          get().syncFamilyRoomWithBackend();
+          get().syncFamilyRoomWithBackend(true);
         }
       },
 
@@ -1262,7 +1373,7 @@ export const useCartStore = create<CartState>()(
           }));
         }
         if (get().familySession?.isActive) {
-          get().syncFamilyRoomWithBackend();
+          get().syncFamilyRoomWithBackend(true);
         }
       },
 
@@ -1280,7 +1391,7 @@ export const useCartStore = create<CartState>()(
           }));
         }
         if (get().familySession?.isActive) {
-          get().syncFamilyRoomWithBackend();
+          get().syncFamilyRoomWithBackend(true);
         }
       },
 
@@ -1321,47 +1432,50 @@ export const useCartStore = create<CartState>()(
         }
       },
 
-      markOrderExitVerified: async (orderId: string, staffId = 'EMP-101') => {
-        const nowIso = new Date().toISOString();
-        set((state) => ({
-          lastExitPass:
-            state.lastExitPass?.orderId === orderId
-              ? {
-                  ...state.lastExitPass,
-                  exitVerified: true,
-                  verificationMode:
-                    state.lastExitPass.verificationMode === 'PHYSICAL_COUNTER_BILL'
-                      ? 'PHYSICAL_COUNTER_BILL'
-                      : 'QR_GATE_SCAN',
-                  verifiedByStaffId: staffId,
-                  verifiedAt: nowIso,
-                }
-              : state.lastExitPass,
-          orderHistory: (state.orderHistory || []).map((o) =>
-            o.orderId === orderId
-              ? {
-                  ...o,
-                  exitVerified: true,
-                  verificationMode:
-                    o.verificationMode === 'PHYSICAL_COUNTER_BILL'
-                      ? 'PHYSICAL_COUNTER_BILL'
-                      : 'QR_GATE_SCAN',
-                  verifiedByStaffId: staffId,
-                  verifiedAt: nowIso,
-                }
-              : o
-          ),
-        }));
-
-        await callBackendApi('/api/orders', {
+      markOrderExitVerified: async (
+        orderId: string,
+        staffId = 'EMP-101',
+        options?: { overrideExpired?: boolean }
+      ) => {
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          code?: string;
+          exitPass?: ExitPassPayload;
+        }>('/api/orders', {
           method: 'POST',
           body: {
             action: 'approve-exit',
             orderId,
             staffId,
+            overrideExpired: Boolean(options?.overrideExpired),
           },
           isOfflineDeadZone: get().isOfflineDeadZone,
         });
+
+        if (res.data?.exitPass) {
+          const authoritativePass = res.data.exitPass;
+          set((state) => ({
+            lastExitPass:
+              state.lastExitPass?.orderId === orderId
+                ? authoritativePass
+                : state.lastExitPass,
+            orderHistory: (state.orderHistory || []).map((o) =>
+              o.orderId === orderId ? authoritativePass : o
+            ),
+            backendConnected: true,
+          }));
+        }
+
+        if (!res.ok || !res.data?.ok || !res.data.exitPass) {
+          return {
+            ok: false,
+            code: res.data?.code,
+            exitPass: res.data?.exitPass,
+            error: res.error || 'Could not approve exit pass.',
+          };
+        }
+
+        return { ok: true, exitPass: res.data.exitPass };
       },
 
       sendOrderToCounter: async (orderId: string, staffId = 'EMP-101') => {

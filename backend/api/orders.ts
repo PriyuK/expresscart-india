@@ -6,6 +6,7 @@ import {
   dbSendOrderToCounter,
   dbVerifyOrderWithPhysicalBill,
   dbGetProductByBarcode,
+  dbGetCatalogAndStores,
   dbGetUser,
   dbUpsertUser,
   signExitPassPayload,
@@ -17,6 +18,59 @@ import {
 } from '../db/database';
 import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
 import { issueRazorpayRefund, mapRazorpayApiError } from '../lib/razorpay';
+
+export const EXIT_PASS_EXPIRY_MINUTES = 45;
+
+export function evaluateExitPassValidity(pass: BackendExitPass): {
+  gateStatus:
+    | 'ALREADY_USED'
+    | 'EXPIRED'
+    | 'COUNTER_REQUIRED'
+    | 'PAYMENT_UNCONFIRMED'
+    | 'VALID';
+  alreadyUsed: boolean;
+  isExpired: boolean;
+  expiresAt: string;
+  expiredMinutesAgo: number;
+} {
+  const createdMs = new Date(pass.timestamp).getTime();
+  const safeCreatedMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+  const expiryMs = EXIT_PASS_EXPIRY_MINUTES * 60 * 1000;
+  const expiresAt = new Date(safeCreatedMs + expiryMs).toISOString();
+  const ageMs = Math.max(0, Date.now() - safeCreatedMs);
+  const alreadyUsed = Boolean(pass.exitVerified);
+  const isPaymentUnconfirmed =
+    pass.paymentStatus === 'PENDING' || pass.paymentStatus === 'FAILED';
+  const isExpired = !alreadyUsed && !isPaymentUnconfirmed && ageMs > expiryMs;
+  const expiredMinutesAgo = isExpired
+    ? Math.max(1, Math.floor((ageMs - expiryMs) / 60000))
+    : 0;
+
+  let gateStatus:
+    | 'ALREADY_USED'
+    | 'EXPIRED'
+    | 'COUNTER_REQUIRED'
+    | 'PAYMENT_UNCONFIRMED'
+    | 'VALID' = 'VALID';
+
+  if (alreadyUsed) {
+    gateStatus = 'ALREADY_USED';
+  } else if (isPaymentUnconfirmed) {
+    gateStatus = 'PAYMENT_UNCONFIRMED';
+  } else if (isExpired) {
+    gateStatus = 'EXPIRED';
+  } else if (pass.requiresCounterCheckout || pass.counterStatus === 'SENT_TO_COUNTER') {
+    gateStatus = 'COUNTER_REQUIRED';
+  }
+
+  return {
+    gateStatus,
+    alreadyUsed,
+    isExpired,
+    expiresAt,
+    expiredMinutesAgo,
+  };
+}
 
 function computeCheckoutTrustDelta(
   securityFlags: any[] = [],
@@ -57,6 +111,7 @@ export default async function handler(req: any, res: any) {
           ok: true,
           signatureValid: verifyExitPassSignature(pass),
           exitPass: pass,
+          gateValidity: evaluateExitPassValidity(pass),
         });
       }
       return res.status(404).json({ ok: false, error: 'Order not found' });
@@ -223,10 +278,18 @@ export default async function handler(req: any, res: any) {
       customerPhone: cleanPhone,
     });
 
+    const resolvedStoreName =
+      storeName || 'Reliance/DMart Express Pilot - Store #01';
+    const { stores: catalogStores } = await dbGetCatalogAndStores();
+    const matchedStore = catalogStores.find(
+      (b) => b.name === resolvedStoreName || b.shortName === resolvedStoreName
+    );
+
     const exitPass: BackendExitPass = {
       type: 'EXPRESSCART_EXIT_PASS',
       orderId,
-      storeName: storeName || 'Reliance/DMart Express Pilot - Store #01',
+      storeName: resolvedStoreName,
+      storeGstin: matchedStore?.gstin,
       timestamp,
       upiRef,
       paymentMethod: resolvedPaymentMethod,
@@ -271,9 +334,52 @@ export default async function handler(req: any, res: any) {
   if (action === 'approve-exit') {
     const staffSession = requireStaffSession(req, res);
     if (!staffSession) return;
-    const { orderId } = body;
+    const { orderId, overrideExpired } = body;
+    const cleanOrderId = String(orderId || '').trim();
+    const existing = await dbGetOrder(cleanOrderId);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: 'Order not found' });
+    }
+
+    if (existing.exitVerified) {
+      const usedTime = existing.verifiedAt
+        ? ` at ${new Date(existing.verifiedAt).toLocaleTimeString('en-IN')}`
+        : '';
+      const byStaff = existing.verifiedByStaffId
+        ? ` by ${existing.verifiedByStaffId}`
+        : '';
+      return res.status(409).json({
+        ok: false,
+        code: 'ALREADY_USED',
+        error: `EXIT PASS ALREADY USED${byStaff}${usedTime}.`,
+        exitPass: existing,
+      });
+    }
+
+    if (
+      existing.paymentStatus === 'PENDING' ||
+      existing.paymentStatus === 'FAILED'
+    ) {
+      return res.status(400).json({
+        ok: false,
+        code: 'PAYMENT_UNCONFIRMED',
+        error: `Payment ${existing.paymentStatus} — settle payment before approving exit.`,
+        exitPass: existing,
+      });
+    }
+
+    const validity = evaluateExitPassValidity(existing);
+    if (validity.isExpired && !overrideExpired) {
+      return res.status(410).json({
+        ok: false,
+        code: 'EXPIRED',
+        error: `EXIT PASS EXPIRED (${validity.expiredMinutesAgo} min past the ${EXIT_PASS_EXPIRY_MINUTES}-min window). Verify items manually or use manager override.`,
+        exitPass: existing,
+      });
+    }
+
     const staffId = staffSession.employeeId || 'EMP-101';
-    const updated = await dbMarkOrderVerified(String(orderId || ''), String(staffId));
+    const updated = await dbMarkOrderVerified(cleanOrderId, String(staffId));
     if (!updated) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
     }

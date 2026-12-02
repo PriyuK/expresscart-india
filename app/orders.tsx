@@ -15,6 +15,7 @@ import { useCartStore, ExitPassPayload } from '../store/useCartStore';
 import { callRazorpayApi } from '../utils/apiClient';
 import {
   computeGstBreakdown,
+  formatGstSlabLabel,
   shareOrPrintGstInvoice,
 } from '../utils/gstInvoice';
 import {
@@ -35,6 +36,7 @@ export default function OrdersScreen() {
   const router = useRouter();
   const {
     isDarkMode,
+    stores,
     orderHistory,
     lastExitPass,
     recordVerifiedExitPass,
@@ -131,6 +133,14 @@ export default function OrdersScreen() {
                 order.counterStatus === 'SENT_TO_COUNTER');
             const isPaymentPending = order.paymentStatus === 'PENDING';
             const isPaymentFailed = order.paymentStatus === 'FAILED';
+            const createdMs = new Date(order.timestamp).getTime();
+            const isExpiredPass =
+              !order.exitVerified &&
+              !isPaymentPending &&
+              !isPaymentFailed &&
+              !isCounterPending &&
+              Number.isFinite(createdMs) &&
+              Date.now() - createdMs > 45 * 60 * 1000;
             const statusLabel = isRefunded
               ? 'Refunded'
               : isRefundInitiated
@@ -143,6 +153,8 @@ export default function OrdersScreen() {
               ? 'Cleared · Counter bill'
               : order.exitVerified
               ? 'Verified'
+              : isExpiredPass
+              ? 'Expired'
               : isCounterPending
               ? 'Counter checkout'
               : 'Active pass';
@@ -222,6 +234,8 @@ export default function OrdersScreen() {
                             } · Digital QR closed`
                           : order.exitVerified
                           ? 'Verified at exit gate'
+                          : isExpiredPass
+                          ? 'Pass expired (over 45 min old) — show receipt at store desk'
                           : isCounterPending
                           ? 'Show this handoff QR at the billing counter to pay and get a physical bill'
                           : 'Show this QR code at the exit gate'}
@@ -333,28 +347,45 @@ export default function OrdersScreen() {
                     <View style={styles.divider} />
 
                     {(() => {
-                      const gst = computeGstBreakdown(order);
+                      const matchedStore = stores.find(
+                        (s) => s.name === order.storeName
+                      );
+                      const gst = computeGstBreakdown(
+                        order,
+                        matchedStore?.gstin
+                      );
                       const isJustShared = sharedOrderId === order.orderId;
                       return (
                         <View style={styles.gstBlock}>
                           <Text style={styles.gstMetaText}>
-                            GSTIN {gst.gstin} · Ref{' '}
-                            {order.physicalBillRef || order.upiRef}
+                            GSTIN{' '}
+                            {gst.isGstinConfigured
+                              ? gst.gstin
+                              : 'Pending store registration'}{' '}
+                            · Ref {order.physicalBillRef || order.upiRef}
                           </Text>
                           <View style={styles.gstSplitRow}>
                             <Text style={styles.gstMetaText}>
                               Taxable ₹{gst.taxableValue.toFixed(2)}
                             </Text>
                             <Text style={styles.gstMetaText}>
-                              CGST (4.5%) ₹{gst.cgst.toFixed(2)} · SGST (4.5%) ₹
+                              CGST ₹{gst.cgst.toFixed(2)} · SGST ₹
                               {gst.sgst.toFixed(2)}
                             </Text>
                           </View>
+                          {gst.slabs.map((slab) => (
+                            <Text key={slab.rate} style={styles.gstMetaText}>
+                              {formatGstSlabLabel(slab)}
+                            </Text>
+                          ))}
                           <TouchableOpacity
                             style={styles.invoiceActionBtn}
                             activeOpacity={0.8}
                             onPress={async () => {
-                              await shareOrPrintGstInvoice(order);
+                              await shareOrPrintGstInvoice(
+                                order,
+                                matchedStore?.gstin
+                              );
                               setSharedOrderId(order.orderId);
                               setTimeout(() => setSharedOrderId(null), 2000);
                             }}

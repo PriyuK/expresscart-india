@@ -94,6 +94,8 @@ export default function LandingScreen() {
   const [isSyncingGps, setIsSyncingGps] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [familyLoading, setFamilyLoading] = useState(false);
+  const [familyError, setFamilyError] = useState<string | null>(null);
   const [browserOffline, setBrowserOffline] = useState(false);
 
   useEffect(() => {
@@ -594,7 +596,10 @@ export default function LandingScreen() {
 
         <TouchableOpacity
           style={styles.familyLinkRow}
-          onPress={() => setShowFamilySheet(true)}
+          onPress={() => {
+            setFamilyError(null);
+            setShowFamilySheet(true);
+          }}
           activeOpacity={0.7}
         >
           <Users
@@ -964,11 +969,22 @@ export default function LandingScreen() {
               <View style={styles.familyFormArea}>
                 <TouchableOpacity
                   style={styles.primaryButton}
-                  onPress={() => startFamilySession('Family Cart #2')}
+                  disabled={familyLoading}
+                  onPress={async () => {
+                    setFamilyError(null);
+                    setFamilyLoading(true);
+                    const res = await startFamilySession('Family Cart #2');
+                    setFamilyLoading(false);
+                    if (!res.ok) {
+                      setFamilyError(
+                        res.error || 'Could not create family room.'
+                      );
+                    }
+                  }}
                   activeOpacity={0.88}
                 >
                   <Text style={styles.primaryButtonLabel}>
-                    Create 4-digit PIN
+                    {familyLoading ? 'Creating PIN...' : 'Create 4-digit PIN'}
                   </Text>
                 </TouchableOpacity>
 
@@ -982,9 +998,10 @@ export default function LandingScreen() {
                   <TextInput
                     style={styles.pinInput}
                     value={joinCodeInput}
-                    onChangeText={(t) =>
-                      setJoinCodeInput(t.replace(/\D/g, '').slice(0, 4))
-                    }
+                    onChangeText={(t) => {
+                      setJoinCodeInput(t.replace(/\D/g, '').slice(0, 4));
+                      setFamilyError(null);
+                    }}
                     placeholder="4-digit PIN"
                     placeholderTextColor={COLORS.textSecondary}
                     keyboardType="numeric"
@@ -993,21 +1010,36 @@ export default function LandingScreen() {
                   <TouchableOpacity
                     style={[
                       styles.pinJoinButton,
-                      joinCodeInput.trim().length !== 4 &&
+                      (joinCodeInput.trim().length !== 4 || familyLoading) &&
                         styles.primaryButtonDisabled,
                     ]}
-                    disabled={joinCodeInput.trim().length !== 4}
-                    onPress={() => {
-                      if (joinCodeInput.trim().length === 4) {
-                        joinFamilySession(joinCodeInput.trim());
-                        setJoinCodeInput('');
+                    disabled={joinCodeInput.trim().length !== 4 || familyLoading}
+                    onPress={async () => {
+                      const code = joinCodeInput.trim();
+                      if (code.length !== 4) return;
+                      setFamilyError(null);
+                      setFamilyLoading(true);
+                      const res = await joinFamilySession(code);
+                      setFamilyLoading(false);
+                      if (!res.ok) {
+                        setFamilyError(
+                          res.error || 'Invalid or expired 4-digit PIN.'
+                        );
+                        return;
                       }
+                      setJoinCodeInput('');
                     }}
                     activeOpacity={0.85}
                   >
-                    <Text style={styles.primaryButtonLabel}>Link</Text>
+                    <Text style={styles.primaryButtonLabel}>
+                      {familyLoading ? '...' : 'Link'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
+
+                {familyError && (
+                  <Text style={styles.gpsErrorText}>{familyError}</Text>
+                )}
               </View>
             )}
           </View>

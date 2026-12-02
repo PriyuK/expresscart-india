@@ -69,6 +69,7 @@ export interface BackendExitPass {
   type: 'EXPRESSCART_EXIT_PASS';
   orderId: string;
   storeName: string;
+  storeGstin?: string;
   timestamp: string;
   upiRef: string;
   paymentMethod?: string;
@@ -190,6 +191,7 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             lane TEXT NOT NULL,
             latitude DOUBLE PRECISION NOT NULL,
             longitude DOUBLE PRECISION NOT NULL,
+            gstin TEXT,
             catalog_version TEXT NOT NULL,
             catalog_size_kb INTEGER NOT NULL DEFAULT 412,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -272,6 +274,7 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
           CREATE TABLE IF NOT EXISTS orders (
             order_id TEXT PRIMARY KEY,
             store_name TEXT NOT NULL,
+            store_gstin TEXT,
             customer_name TEXT NOT NULL,
             customer_phone TEXT NOT NULL,
             customer_trust_score INTEGER NOT NULL DEFAULT 95,
@@ -319,6 +322,8 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'SHOPPER'`,
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id TEXT`,
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS assigned_store TEXT`,
+        sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS store_gstin TEXT`,
+        sql`ALTER TABLE stores ADD COLUMN IF NOT EXISTS gstin TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_by_staff_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS requires_counter_checkout BOOLEAN NOT NULL DEFAULT FALSE`,
@@ -556,6 +561,7 @@ function mapRowToStoreBranch(r: any): BackendStoreBranch {
     lane: r.lane,
     latitude: Number(r.latitude),
     longitude: Number(r.longitude),
+    gstin: r.gstin || undefined,
     catalogVersion: r.catalog_version,
     catalogSizeKb: Number(r.catalog_size_kb) || 412,
   };
@@ -626,7 +632,7 @@ export async function dbUpsertStore(
     const sql = getSql()!;
     await sql`
       INSERT INTO stores (
-        id, name, short_name, chain, city, lane, latitude, longitude, catalog_version, catalog_size_kb
+        id, name, short_name, chain, city, lane, latitude, longitude, gstin, catalog_version, catalog_size_kb
       ) VALUES (
         ${store.id},
         ${store.name},
@@ -636,6 +642,7 @@ export async function dbUpsertStore(
         ${store.lane},
         ${store.latitude},
         ${store.longitude},
+        ${store.gstin || null},
         ${store.catalogVersion},
         ${store.catalogSizeKb}
       )
@@ -647,6 +654,7 @@ export async function dbUpsertStore(
         lane = EXCLUDED.lane,
         latitude = EXCLUDED.latitude,
         longitude = EXCLUDED.longitude,
+        gstin = EXCLUDED.gstin,
         catalog_version = EXCLUDED.catalog_version,
         catalog_size_kb = EXCLUDED.catalog_size_kb
     `;
@@ -949,7 +957,7 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
     const sql = getSql()!;
     await sql`
       INSERT INTO orders (
-        order_id, store_name, customer_name, customer_phone, customer_trust_score,
+        order_id, store_name, store_gstin, customer_name, customer_phone, customer_trust_score,
         payment_method, upi_ref, signature, total_price, total_mrp, total_savings, promo_savings,
         total_item_count, cart_weight_grams, is_family_order, family_session_code,
         cart1_item_count, cart1_weight_grams, cart2_item_count, cart2_weight_grams,
@@ -960,6 +968,7 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
       ) VALUES (
         ${pass.orderId},
         ${pass.storeName},
+        ${pass.storeGstin || null},
         ${pass.customerName || 'Verified Shopper'},
         ${pass.customerPhone || '9820411290'},
         ${pass.customerTrustScore ?? 95},
@@ -1027,6 +1036,7 @@ function mapRowToExitPass(r: any): BackendExitPass {
     type: 'EXPRESSCART_EXIT_PASS',
     orderId: r.order_id,
     storeName: r.store_name,
+    storeGstin: r.store_gstin || undefined,
     timestamp: new Date(r.created_at).toISOString(),
     upiRef: r.upi_ref,
     paymentMethod: r.payment_method,

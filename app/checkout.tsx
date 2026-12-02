@@ -25,6 +25,7 @@ import {
 } from '../store/useCartStore';
 import {
   computeGstBreakdown,
+  formatGstSlabLabel,
   shareOrPrintGstInvoice,
 } from '../utils/gstInvoice';
 import {
@@ -59,6 +60,7 @@ export default function CheckoutScreen() {
     userProfile,
     sessionToken,
     activeStore,
+    stores,
     catalogCache,
     items,
     familySecondaryItems,
@@ -429,13 +431,19 @@ export default function CheckoutScreen() {
           ))}
 
           {(() => {
-            const gst = computeGstBreakdown(exitPass);
+            const matchedStore = stores.find(
+              (s) => s.name === exitPass.storeName
+            );
+            const gst = computeGstBreakdown(exitPass, matchedStore?.gstin);
             return (
               <View style={styles.gstInvoiceFooter}>
                 <View style={styles.divider} />
                 <Text style={styles.billCaption}>
-                  Store GSTIN: {gst.gstin} · Ref{' '}
-                  {exitPass.physicalBillRef || exitPass.upiRef}
+                  Store GSTIN:{' '}
+                  {gst.isGstinConfigured
+                    ? gst.gstin
+                    : 'Pending store registration'}{' '}
+                  · Ref {exitPass.physicalBillRef || exitPass.upiRef}
                 </Text>
                 <View style={styles.billRow}>
                   <Text style={styles.billCaption}>
@@ -445,11 +453,16 @@ export default function CheckoutScreen() {
                     CGST ₹{gst.cgst.toFixed(2)} · SGST ₹{gst.sgst.toFixed(2)}
                   </Text>
                 </View>
+                {gst.slabs.map((slab) => (
+                  <Text key={slab.rate} style={styles.billCaption}>
+                    {formatGstSlabLabel(slab)}
+                  </Text>
+                ))}
                 <TouchableOpacity
                   style={styles.invoiceActionBtn}
                   activeOpacity={0.82}
                   onPress={async () => {
-                    await shareOrPrintGstInvoice(exitPass);
+                    await shareOrPrintGstInvoice(exitPass, matchedStore?.gstin);
                     setInvoiceFeedback(true);
                     setTimeout(() => setInvoiceFeedback(false), 2000);
                   }}

@@ -34,6 +34,7 @@ export interface StoreBranch {
   lane: string;
   latitude: number;
   longitude: number;
+  gstin?: string;
   catalogVersion: string;
   catalogSizeKb: number;
 }

@@ -55,6 +55,9 @@ import {
   getProductImage,
 } from '../theme/tokens';
 
+const GST_SLABS = [0, 5, 12, 18, 28];
+const EXIT_PASS_EXPIRY_MS = 45 * 60 * 1000;
+
 const OFFER_OPTIONS: { value: OfferType; label: string }[] = [
   { value: 'NONE', label: 'Regular store price' },
   { value: 'BOGO', label: 'Buy 1 get 1 free' },
@@ -202,6 +205,9 @@ export default function GuardAuditScreen() {
   const [scannedPass, setScannedPass] = useState<ExitPassPayload | null>(null);
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
   const [gateApproved, setGateApproved] = useState(false);
+  const [openedAsAlreadyUsed, setOpenedAsAlreadyUsed] = useState(false);
+  const [approveLoading, setApproveLoading] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [orderLookupInput, setOrderLookupInput] = useState('');
   const [measuredWeightInput, setMeasuredWeightInput] = useState('');
@@ -237,6 +243,7 @@ export default function GuardAuditScreen() {
   const [formStorePrice, setFormStorePrice] = useState('');
   const [formWeightGrams, setFormWeightGrams] = useState('');
   const [formAisle, setFormAisle] = useState('');
+  const [formGstPercent, setFormGstPercent] = useState<number>(12);
   const [formOfferType, setFormOfferType] = useState<OfferType>('NONE');
   const [invFeedback, setInvFeedback] = useState<string | null>(null);
 
@@ -255,6 +262,7 @@ export default function GuardAuditScreen() {
   const [storeLaneInput, setStoreLaneInput] = useState('Express Gate A');
   const [storeLatInput, setStoreLatInput] = useState('');
   const [storeLngInput, setStoreLngInput] = useState('');
+  const [storeGstinInput, setStoreGstinInput] = useState('');
   const [storeSaving, setStoreSaving] = useState(false);
   const [storeGpsLoading, setStoreGpsLoading] = useState(false);
   const [storeError, setStoreError] = useState<string | null>(null);
@@ -291,7 +299,18 @@ export default function GuardAuditScreen() {
     pass: ExitPassPayload,
     options?: { onlyAlertIfHighRisk?: boolean }
   ) => {
+    const alreadyUsed = Boolean(pass.exitVerified);
+    const createdMs = new Date(pass.timestamp).getTime();
+    const isExpired =
+      !alreadyUsed &&
+      pass.paymentStatus !== 'PENDING' &&
+      pass.paymentStatus !== 'FAILED' &&
+      Number.isFinite(createdMs) &&
+      Date.now() - createdMs > EXIT_PASS_EXPIRY_MS;
+
     const isHighRiskPass =
+      alreadyUsed ||
+      isExpired ||
       (pass.customerTrustScore ?? 95) < 70 ||
       (pass.securityFlags || []).length > 0 ||
       Boolean(pass.requiresCounterCheckout) ||
@@ -302,7 +321,9 @@ export default function GuardAuditScreen() {
     }
 
     setScannedPass(pass);
-    setGateApproved(Boolean(pass.exitVerified));
+    setGateApproved(alreadyUsed);
+    setOpenedAsAlreadyUsed(alreadyUsed);
+    setApproveError(null);
     setScanError(null);
     setCounterClearError(null);
     setReverseScanResult(null);
@@ -329,11 +350,31 @@ export default function GuardAuditScreen() {
         );
         if (existingFullPass) {
           loadExitPass(existingFullPass);
+          callBackendApi('/api/orders', {
+            method: 'GET',
+            query: { orderId: existingFullPass.orderId },
+          }).then((res) => {
+            if (res?.ok && res.exitPass) {
+              loadExitPass(res.exitPass as ExitPassPayload, {
+                onlyAlertIfHighRisk: true,
+              });
+            }
+          });
           return;
         }
 
         if (Array.isArray(parsed.auditItems)) {
           loadExitPass(parsed as ExitPassPayload);
+          callBackendApi('/api/orders', {
+            method: 'GET',
+            query: { orderId: parsedOrderId },
+          }).then((res) => {
+            if (res?.ok && res.exitPass) {
+              loadExitPass(res.exitPass as ExitPassPayload, {
+                onlyAlertIfHighRisk: true,
+              });
+            }
+          });
           return;
         }
 
@@ -397,6 +438,16 @@ export default function GuardAuditScreen() {
       );
       if (matchedOrder) {
         loadExitPass(matchedOrder);
+        callBackendApi('/api/orders', {
+          method: 'GET',
+          query: { orderId: matchedOrder.orderId },
+        }).then((res) => {
+          if (res?.ok && res.exitPass) {
+            loadExitPass(res.exitPass as ExitPassPayload, {
+              onlyAlertIfHighRisk: true,
+            });
+          }
+        });
         return;
       }
       if (/^EXP-IN-/i.test(trimmed)) {
@@ -427,6 +478,16 @@ export default function GuardAuditScreen() {
     if (match) {
       loadExitPass(match);
       setOrderLookupInput('');
+      callBackendApi('/api/orders', {
+        method: 'GET',
+        query: { orderId: match.orderId },
+      }).then((res) => {
+        if (res?.ok && res.exitPass) {
+          loadExitPass(res.exitPass as ExitPassPayload, {
+            onlyAlertIfHighRisk: true,
+          });
+        }
+      });
       return;
     }
 
@@ -544,6 +605,11 @@ export default function GuardAuditScreen() {
       setFormStorePrice(String(product.storePrice));
       setFormWeightGrams(String(product.weightGrams));
       setFormAisle(product.aisle);
+      setFormGstPercent(
+        GST_SLABS.includes(Number(product.gstPercent))
+          ? Number(product.gstPercent)
+          : 12
+      );
       setFormOfferType(product.offerType || 'NONE');
     } else {
       setEditingProduct(null);
@@ -556,6 +622,7 @@ export default function GuardAuditScreen() {
       setFormStorePrice('');
       setFormWeightGrams('500');
       setFormAisle('Aisle 01');
+      setFormGstPercent(12);
       setFormOfferType('NONE');
     }
     setShowProductModal(true);
@@ -577,6 +644,7 @@ export default function GuardAuditScreen() {
       storePrice: storePriceNum,
       weightGrams: weightNum,
       aisle: formAisle.trim() || 'Aisle 01',
+      gstPercent: formGstPercent,
       offerType: formOfferType,
     });
 
@@ -647,6 +715,7 @@ export default function GuardAuditScreen() {
       setStoreLaneInput(branch.lane);
       setStoreLatInput(String(branch.latitude));
       setStoreLngInput(String(branch.longitude));
+      setStoreGstinInput(branch.gstin || '');
     } else {
       setEditingStore(null);
       setStoreNameInput('');
@@ -656,6 +725,7 @@ export default function GuardAuditScreen() {
       setStoreLaneInput('Express Gate A');
       setStoreLatInput('');
       setStoreLngInput('');
+      setStoreGstinInput('');
     }
   };
 
@@ -696,6 +766,7 @@ export default function GuardAuditScreen() {
       lane: storeLaneInput.trim() || 'Express Gate A',
       latitude: lat,
       longitude: lng,
+      gstin: storeGstinInput.trim().toUpperCase() || undefined,
     });
     setStoreSaving(false);
     if (!res.ok) {
@@ -953,6 +1024,73 @@ export default function GuardAuditScreen() {
             contentContainerStyle={styles.panelSection}
             showsVerticalScrollIndicator={false}
           >
+            {/* Hard ALREADY USED / EXPIRED Gate Alerts */}
+            {(() => {
+              const createdMs = new Date(scannedPass.timestamp).getTime();
+              const isExpiredPass =
+                !openedAsAlreadyUsed &&
+                scannedPass.paymentStatus !== 'PENDING' &&
+                scannedPass.paymentStatus !== 'FAILED' &&
+                Number.isFinite(createdMs) &&
+                Date.now() - createdMs > EXIT_PASS_EXPIRY_MS;
+
+              if (openedAsAlreadyUsed) {
+                return (
+                  <View style={styles.securityAlertCard}>
+                    <View style={styles.securityAlertHeader}>
+                      <ShieldAlert
+                        size={ICON.size}
+                        color={COLORS.danger}
+                        strokeWidth={ICON.strokeWidth}
+                      />
+                      <Text style={styles.securityAlertTitle}>
+                        STOP · EXIT PASS ALREADY USED
+                      </Text>
+                    </View>
+                    <Text style={styles.securityFlagNote}>
+                      Verified previously
+                      {scannedPass.verifiedByStaffId
+                        ? ` by ${scannedPass.verifiedByStaffId}`
+                        : ''}
+                      {scannedPass.verifiedAt
+                        ? ` at ${new Date(
+                            scannedPass.verifiedAt
+                          ).toLocaleTimeString('en-IN')}`
+                        : ''}
+                      . Do not allow re-exit with this QR code.
+                    </Text>
+                  </View>
+                );
+              }
+
+              if (isExpiredPass) {
+                const ageMins = Math.max(
+                  46,
+                  Math.floor((Date.now() - createdMs) / 60000)
+                );
+                return (
+                  <View style={styles.securityAlertCard}>
+                    <View style={styles.securityAlertHeader}>
+                      <ShieldAlert
+                        size={ICON.size}
+                        color={COLORS.danger}
+                        strokeWidth={ICON.strokeWidth}
+                      />
+                      <Text style={styles.securityAlertTitle}>
+                        STOP · EXIT PASS EXPIRED ({ageMins}m OLD)
+                      </Text>
+                    </View>
+                    <Text style={styles.securityFlagNote}>
+                      This order is older than the 45-minute exit window. Verify
+                      the physical receipt and basket items manually.
+                    </Text>
+                  </View>
+                );
+              }
+
+              return null;
+            })()}
+
             {/* Order Summary Header (Staff-only internal trust tier & security checks) */}
             {(() => {
               const scannedTrustMeta = getTrustTierMeta(
@@ -1408,6 +1546,19 @@ export default function GuardAuditScreen() {
               const isPaymentUnconfirmed =
                 scannedPass.paymentStatus === 'PENDING' ||
                 scannedPass.paymentStatus === 'FAILED';
+              const createdMs = new Date(scannedPass.timestamp).getTime();
+              const isExpiredPass =
+                !openedAsAlreadyUsed &&
+                !isPaymentUnconfirmed &&
+                Number.isFinite(createdMs) &&
+                Date.now() - createdMs > EXIT_PASS_EXPIRY_MS;
+              const isHardBlocked =
+                openedAsAlreadyUsed ||
+                isExpiredPass ||
+                isPaymentUnconfirmed ||
+                scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL' ||
+                approveLoading;
+
               return (
                 <>
                   {isPaymentUnconfirmed && (
@@ -1431,18 +1582,48 @@ export default function GuardAuditScreen() {
                       </Text>
                     </View>
                   )}
+
+                  {approveError && (
+                    <Text style={styles.errorText}>{approveError}</Text>
+                  )}
+
                   <TouchableOpacity
                     style={[
                       styles.primaryButton,
-                      isPaymentUnconfirmed && { opacity: 0.55 },
+                      (isPaymentUnconfirmed || openedAsAlreadyUsed || isExpiredPass) && {
+                        opacity: 0.55,
+                        backgroundColor: COLORS.danger,
+                      },
                     ]}
                     activeOpacity={0.88}
-                    disabled={
-                      scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL' ||
-                      isPaymentUnconfirmed
-                    }
+                    disabled={isHardBlocked}
                     onPress={async () => {
-                      if (isPaymentUnconfirmed) return;
+                      if (isHardBlocked) return;
+                      setApproveError(null);
+                      setApproveLoading(true);
+                      const approveRes = await markOrderExitVerified(
+                        scannedPass.orderId,
+                        userProfile?.employeeId
+                      );
+                      setApproveLoading(false);
+
+                      if (!approveRes.ok) {
+                        if (approveRes.exitPass) {
+                          setScannedPass(approveRes.exitPass);
+                        }
+                        if (approveRes.code === 'ALREADY_USED') {
+                          setOpenedAsAlreadyUsed(true);
+                          setGateApproved(true);
+                          playGuardAlertTone('high_risk');
+                        } else if (approveRes.code === 'EXPIRED') {
+                          playGuardAlertTone('high_risk');
+                        }
+                        setApproveError(
+                          approveRes.error || 'Unable to approve exit pass.'
+                        );
+                        return;
+                      }
+
                       const allTrue: Record<string, boolean> = {};
                       (scannedPass.auditItems || []).forEach((i) => {
                         allTrue[i.barcode] = true;
@@ -1450,18 +1631,18 @@ export default function GuardAuditScreen() {
                       setCheckedItems(allTrue);
                       const wasAlreadyApproved = gateApproved;
                       setGateApproved(true);
-                      setScannedPass((prev) =>
-                        prev
-                          ? {
-                            ...prev,
-                            exitVerified: true,
-                            customerTrustScore:
-                              !wasAlreadyApproved && prev.customerPhone
-                                ? Math.min(100, (prev.customerTrustScore ?? 95) + 1)
-                                : prev.customerTrustScore,
-                          }
-                          : prev
-                      );
+                      if (approveRes.exitPass) {
+                        setScannedPass({
+                          ...approveRes.exitPass,
+                          customerTrustScore:
+                            !wasAlreadyApproved && approveRes.exitPass.customerPhone
+                              ? Math.min(
+                                  100,
+                                  (approveRes.exitPass.customerTrustScore ?? 95) + 1
+                                )
+                              : approveRes.exitPass.customerTrustScore,
+                        });
+                      }
                       if (!wasAlreadyApproved && scannedPass.customerPhone) {
                         callBackendApi('/api/auth', {
                           method: 'POST',
@@ -1472,22 +1653,55 @@ export default function GuardAuditScreen() {
                           },
                         });
                       }
-                      await markOrderExitVerified(
-                        scannedPass.orderId,
-                        userProfile?.employeeId
-                      );
                     }}
                   >
                     <Text style={styles.primaryButtonLabel}>
-                      {isPaymentUnconfirmed
+                      {openedAsAlreadyUsed
+                        ? 'BLOCKED · ALREADY USED'
+                        : isExpiredPass
+                        ? 'BLOCKED · PASS EXPIRED'
+                        : isPaymentUnconfirmed
                         ? `Blocked · Payment ${scannedPass.paymentStatus}`
                         : scannedPass.verificationMode === 'PHYSICAL_COUNTER_BILL'
-                          ? 'Cleared · Physical counter bill'
-                          : gateApproved
-                            ? 'Approved · Gate open'
-                            : 'Approve exit pass'}
+                        ? 'Cleared · Physical counter bill'
+                        : approveLoading
+                        ? 'Verifying exit...'
+                        : gateApproved
+                        ? 'Approved · Gate open'
+                        : 'Approve exit pass'}
                     </Text>
                   </TouchableOpacity>
+
+                  {isExpiredPass && !openedAsAlreadyUsed && !gateApproved && (
+                    <TouchableOpacity
+                      style={[styles.secondaryOutlineBtn, { marginTop: SPACING.sm }]}
+                      disabled={approveLoading}
+                      onPress={async () => {
+                        setApproveError(null);
+                        setApproveLoading(true);
+                        const overrideRes = await markOrderExitVerified(
+                          scannedPass.orderId,
+                          userProfile?.employeeId,
+                          { overrideExpired: true }
+                        );
+                        setApproveLoading(false);
+                        if (!overrideRes.ok) {
+                          setApproveError(
+                            overrideRes.error || 'Override failed.'
+                          );
+                          return;
+                        }
+                        setGateApproved(true);
+                        if (overrideRes.exitPass) {
+                          setScannedPass(overrideRes.exitPass);
+                        }
+                      }}
+                    >
+                      <Text style={styles.secondaryOutlineBtnText}>
+                        Manager override · Approve expired pass
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </>
               );
             })()}
@@ -1497,6 +1711,8 @@ export default function GuardAuditScreen() {
               onPress={() => {
                 setScannedPass(null);
                 setGateApproved(false);
+                setOpenedAsAlreadyUsed(false);
+                setApproveError(null);
                 setReverseScanResult(null);
               }}
             >
@@ -1793,6 +2009,35 @@ export default function GuardAuditScreen() {
                           ]}
                         >
                           {cat}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+
+                <View>
+                  <Text style={styles.fieldLabel}>GST Slab</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: SPACING.sm }}
+                  >
+                    {GST_SLABS.map((slab) => (
+                      <TouchableOpacity
+                        key={slab}
+                        style={[
+                          styles.choiceChip,
+                          formGstPercent === slab && styles.choiceChipActive,
+                        ]}
+                        onPress={() => setFormGstPercent(slab)}
+                      >
+                        <Text
+                          style={[
+                            styles.choiceChipText,
+                            formGstPercent === slab && styles.choiceChipTextActive,
+                          ]}
+                        >
+                          {slab}%
                         </Text>
                       </TouchableOpacity>
                     ))}
@@ -2111,6 +2356,20 @@ export default function GuardAuditScreen() {
                       keyboardType="numeric"
                     />
                   </View>
+
+                  <TextInput
+                    style={styles.lookupInput}
+                    value={storeGstinInput}
+                    onChangeText={(t) =>
+                      setStoreGstinInput(
+                        t.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15)
+                      )
+                    }
+                    placeholder="Store GSTIN (15 chars, e.g. 27AADCD1234F1Z5)"
+                    placeholderTextColor={COLORS.textSecondary}
+                    autoCapitalize="characters"
+                    maxLength={15}
+                  />
 
                   <TouchableOpacity
                     style={styles.secondaryOutlineBtn}

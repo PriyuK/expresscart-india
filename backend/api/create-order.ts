@@ -1,6 +1,7 @@
 import Razorpay from 'razorpay';
 import {
   dbGetProductByBarcode,
+  dbGetCatalogAndStores,
   dbGetUser,
   dbSaveOrder,
   signExitPassPayload,
@@ -233,6 +234,10 @@ export default async function handler(req: any, res: any) {
 
   const resolvedStoreName =
     storeName || 'Reliance/DMart Express Pilot - Store #01';
+  const { stores: catalogStores } = await dbGetCatalogAndStores();
+  const matchedStore = catalogStores.find(
+    (b) => b.name === resolvedStoreName || b.shortName === resolvedStoreName
+  );
   const signature = signExitPassPayload({
     orderId: internalOrderId,
     storeName: resolvedStoreName,
@@ -251,6 +256,7 @@ export default async function handler(req: any, res: any) {
     type: 'EXPRESSCART_EXIT_PASS',
     orderId: internalOrderId,
     storeName: resolvedStoreName,
+    storeGstin: matchedStore?.gstin,
     timestamp: new Date().toISOString(),
     upiRef: rzpOrder.id,
     paymentMethod,
