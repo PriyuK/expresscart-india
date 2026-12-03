@@ -406,6 +406,21 @@ async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<any
   }
 }
 
+async function fetchFirstWorkingJson(
+  urls: string[],
+  timeoutMs: number
+): Promise<any> {
+  let lastError: any;
+  for (const url of urls) {
+    try {
+      return await fetchJsonWithTimeout(url, timeoutMs);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('All catalog endpoints failed');
+}
+
 /**
  * Fetches real multi-category Indian retail products (Food, Beverages, Snacks,
  * Personal Care, Household Cleaning, Health & Wellness, General) directly from
@@ -415,25 +430,34 @@ export async function fetchRealIndiaHypermarketCatalog(): Promise<BackendCatalog
   const fields =
     'code,product_name,brands,quantity,product_quantity,categories_tags,image_front_small_url';
 
-  const requests: Array<{ kind: OpenFactsSourceKind; url: string }> = [
+  const requests: Array<{ kind: OpenFactsSourceKind; urls: string[] }> = [
     {
       kind: 'food',
-      url: `https://world.openfoodfacts.org/api/v2/search?countries_tags_en=india&page_size=90&sort_by=unique_scans_n&fields=${fields}`,
+      urls: [
+        `https://in.openfoodfacts.org/api/v2/search?page_size=70&sort_by=unique_scans_n&fields=${fields}`,
+        `https://world.openfoodfacts.org/api/v2/search?countries_tags_en=india&page_size=50&sort_by=unique_scans_n&fields=${fields}`,
+      ],
     },
     {
       kind: 'beauty',
-      url: `https://world.openbeautyfacts.org/api/v2/search?countries_tags_en=india&page_size=40&sort_by=unique_scans_n&fields=${fields}`,
+      urls: [
+        `https://world.openbeautyfacts.org/api/v2/search?countries_tags_en=india&page_size=40&sort_by=unique_scans_n&fields=${fields}`,
+        `https://in.openbeautyfacts.org/api/v2/search?page_size=40&sort_by=unique_scans_n&fields=${fields}`,
+      ],
     },
     {
       kind: 'products',
-      url: `https://world.openproductsfacts.org/api/v2/search?countries_tags_en=india&page_size=40&sort_by=unique_scans_n&fields=${fields}`,
+      urls: [
+        `https://world.openproductsfacts.org/api/v2/search?countries_tags_en=india&page_size=40&sort_by=unique_scans_n&fields=${fields}`,
+        `https://in.openproductsfacts.org/api/v2/search?page_size=40&sort_by=unique_scans_n&fields=${fields}`,
+      ],
     },
   ];
 
   const settled = await Promise.allSettled(
     requests.map(async (r) => ({
       kind: r.kind,
-      data: await fetchJsonWithTimeout(r.url, 12000),
+      data: await fetchFirstWorkingJson(r.urls, 10000),
     }))
   );
 
@@ -498,7 +522,7 @@ export async function lookupRealBarcodeLive(
   const targets: Array<{ kind: OpenFactsSourceKind; url: string }> = [
     {
       kind: 'food',
-      url: `https://world.openfoodfacts.org/api/v2/product/${clean}.json?fields=${fields}`,
+      url: `https://in.openfoodfacts.org/api/v2/product/${clean}.json?fields=${fields}`,
     },
     {
       kind: 'beauty',
