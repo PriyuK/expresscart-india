@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   Platform,
   Image,
+  ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
@@ -16,6 +17,10 @@ import {
   CreditCard,
   Check,
   Printer,
+  Clock,
+  AlertCircle,
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react-native';
 import {
   useCartStore,
@@ -50,6 +55,23 @@ import {
   formatCleanStoreName,
   buildCompactExitPassQrString,
 } from '../theme/tokens';
+
+type PaymentOutcomeState =
+  | null
+  | {
+      status: 'pending';
+      orderId: string;
+      razorpayOrderId: string;
+      amountRupees: number;
+      message: string;
+    }
+  | {
+      status: 'failed';
+      orderId?: string;
+      razorpayOrderId?: string;
+      amountRupees: number;
+      reason: string;
+    };
 
 const MERCHANT_NAME = 'ExpressCart India Retail';
 
@@ -89,6 +111,9 @@ export default function CheckoutScreen() {
     cartSignature: string;
   } | null>(null);
   const [invoiceFeedback, setInvoiceFeedback] = useState(false);
+  const [paymentOutcome, setPaymentOutcome] = useState<PaymentOutcomeState>(null);
+  const [checkingPendingStatus, setCheckingPendingStatus] = useState(false);
+  const [pendingPollCount, setPendingPollCount] = useState(0);
 
   const combinedItems = getCombinedCartItems();
   const cart1Count = items.reduce((sum, i) => sum + i.quantity, 0);
@@ -134,14 +159,93 @@ export default function CheckoutScreen() {
   const isForcedCounterCheckout =
     effectiveTrustScore < COUNTER_CHECKOUT_TRUST_THRESHOLD;
 
+  const checkPendingOrderStatus = useCallback(
+    async (
+      razorpayOrderId: string,
+      internalOrderId?: string,
+      amountRupees?: number
+    ): Promise<'PAID' | 'FAILED' | 'PENDING'> => {
+      if (!razorpayOrderId) return 'PENDING';
+      setCheckingPendingStatus(true);
+      try {
+        const res = await callRazorpayApi<{
+          ok: boolean;
+          order_id: string;
+          payments?: Array<{
+            id?: string;
+            status?: string;
+            error_description?: string;
+          }>;
+          exitPass?: ExitPassPayload;
+        }>(`/api/order-status/${encodeURIComponent(razorpayOrderId)}`, {
+          method: 'GET',
+        });
+
+        if (res.ok && res.data?.exitPass?.paymentStatus === 'PAID') {
+          setPaymentOutcome(null);
+          setPendingRazorpayOrder(null);
+          recordVerifiedExitPass(res.data.exitPass);
+          setExitPass(res.data.exitPass);
+          return 'PAID';
+        }
+
+        const payments = res.data?.payments || [];
+        const hasCapturedOrActive = payments.some((p) =>
+          ['captured', 'authorized', 'created'].includes(String(p?.status || ''))
+        );
+        const failedPayment = payments.find((p) => p?.status === 'failed');
+
+        if (
+          res.data?.exitPass?.paymentStatus === 'FAILED' ||
+          (failedPayment && !hasCapturedOrActive)
+        ) {
+          setPaymentOutcome({
+            status: 'failed',
+            orderId: internalOrderId || res.data?.exitPass?.orderId,
+            razorpayOrderId,
+            amountRupees: amountRupees ?? totalPrice,
+            reason:
+              failedPayment?.error_description ||
+              'Your bank or UPI app declined the payment. No amount was captured.',
+          });
+          return 'FAILED';
+        }
+
+        return 'PENDING';
+      } finally {
+        setCheckingPendingStatus(false);
+      }
+    },
+    [recordVerifiedExitPass, totalPrice]
+  );
+
+  useEffect(() => {
+    if (paymentOutcome?.status !== 'pending' || pendingPollCount >= 10) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setPendingPollCount((c) => c + 1);
+      void checkPendingOrderStatus(
+        paymentOutcome.razorpayOrderId,
+        paymentOutcome.orderId,
+        paymentOutcome.amountRupees
+      );
+    }, 4000);
+
+    return () => clearTimeout(timer);
+  }, [paymentOutcome, pendingPollCount, checkPendingOrderStatus]);
+
   const handleLoadSampleCart = () => {
     const sampleItems = (catalogCache || []).slice(0, 3);
     sampleItems.forEach((item) => addItemByBarcode(item.barcode));
     setWalletError(null);
+    setPaymentOutcome(null);
   };
 
   const handlePayNow = async () => {
     setWalletError(null);
+    setPaymentOutcome(null);
 
     if (totalItemCount === 0) {
       handleLoadSampleCart();
@@ -203,10 +307,13 @@ export default function CheckoutScreen() {
           });
 
           if (!createRes.ok || !createRes.data?.order_id) {
-            setWalletError(
-              createRes.error || 'Could not initiate payment. Please try again.'
-            );
             setIsProcessingPayment(false);
+            setPaymentOutcome({
+              status: 'failed',
+              amountRupees: totalPrice,
+              reason:
+                createRes.error || 'Could not start payment right now. Please try again.',
+            });
             return;
           }
 
@@ -245,10 +352,35 @@ export default function CheckoutScreen() {
             !verifyRes.data?.verified ||
             !verifyRes.data?.exitPass
           ) {
-            setWalletError(
-              verifyRes.error ||
-                'Payment verification failed. Please contact support if amount was debited.'
-            );
+            const isUncertainNetwork =
+              verifyRes.status === 0 || verifyRes.status >= 500;
+            if (isUncertainNetwork) {
+              setPendingPollCount(0);
+              setPaymentOutcome({
+                status: 'pending',
+                orderId: orderData.internal_order_id,
+                razorpayOrderId: rzpResponse.razorpay_order_id,
+                amountRupees: totalPrice,
+                message:
+                  'We received your payment signal and are confirming it with Razorpay. Please do not pay again.',
+              });
+              void checkPendingOrderStatus(
+                rzpResponse.razorpay_order_id,
+                orderData.internal_order_id,
+                totalPrice
+              );
+              return;
+            }
+
+            setPaymentOutcome({
+              status: 'failed',
+              orderId: orderData.internal_order_id,
+              razorpayOrderId: rzpResponse.razorpay_order_id,
+              amountRupees: totalPrice,
+              reason:
+                verifyRes.error ||
+                'Payment verification did not succeed. No exit pass was issued.',
+            });
             return;
           }
 
@@ -300,9 +432,15 @@ export default function CheckoutScreen() {
 
           setIsProcessingPayment(false);
           if (qp.status === 'failed') {
-            setWalletError(
-              qp.error || 'Payment failed. You can retry with the same order.'
-            );
+            setPaymentOutcome({
+              status: 'failed',
+              orderId: orderData.internal_order_id,
+              razorpayOrderId: orderData.order_id,
+              amountRupees: totalPrice,
+              reason:
+                qp.error ||
+                'Payment did not go through. You can retry with the same order.',
+            });
           }
           return;
         }
@@ -331,17 +469,27 @@ export default function CheckoutScreen() {
           },
           onPaymentFailed: (failedResponse) => {
             setIsProcessingPayment(false);
-            setWalletError(
-              failedResponse?.error?.description ||
-                'Payment failed. You can retry with the same order.'
-            );
+            setPaymentOutcome({
+              status: 'failed',
+              orderId: orderData.internal_order_id,
+              razorpayOrderId: orderData.order_id,
+              amountRupees: totalPrice,
+              reason:
+                failedResponse?.error?.description ||
+                'Payment did not go through. You can retry with the same order.',
+            });
           },
         });
       } catch (err: any) {
         setIsProcessingPayment(false);
-        setWalletError(
-          err?.message || 'Unable to open Razorpay Checkout. Please try again.'
-        );
+        setPaymentOutcome({
+          status: 'failed',
+          orderId: pendingRazorpayOrder?.internal_order_id,
+          razorpayOrderId: pendingRazorpayOrder?.order_id,
+          amountRupees: totalPrice,
+          reason:
+            err?.message || 'Unable to open Razorpay Checkout. Please try again.',
+        });
       }
   };
 
@@ -360,13 +508,18 @@ export default function CheckoutScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.successHeaderBlock}>
-          <View style={styles.discountTag}>
+          <View style={[styles.discountTag, styles.successBadgeRow]}>
+            <CheckCircle2
+              size={16}
+              color={COLORS.discountText}
+              strokeWidth={ICON.strokeWidth}
+            />
             <Text style={styles.discountTagText}>
               {isClearedViaCounterBill
                 ? `Cleared via counter bill · ${exitPass.physicalBillRef || 'POS Bill'}`
                 : isCounterHandoffPending
                 ? `Pay at counter · ₹${exitPass.totalPrice}`
-                : `Paid · ₹${exitPass.totalPrice}`}
+                : `Payment successful · ₹${exitPass.totalPrice}`}
             </Text>
           </View>
           <Text style={styles.pageTitle}>
@@ -502,6 +655,176 @@ export default function CheckoutScreen() {
           }}
         >
           <Text style={styles.secondaryTextLinkLabel}>View all passes</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  // PAYMENT PENDING / CONFIRMING STATE
+  if (paymentOutcome?.status === 'pending') {
+    return (
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.statusHero}>
+          <View style={[styles.statusBadge, styles.statusBadgePending]}>
+            {checkingPendingStatus ? (
+              <ActivityIndicator size="small" color={COLORS.accent} />
+            ) : (
+              <Clock
+                size={28}
+                color={COLORS.accent}
+                strokeWidth={ICON.strokeWidth}
+              />
+            )}
+          </View>
+          <Text style={styles.pageTitle}>Confirming your payment</Text>
+          <Text style={styles.pageBody}>{paymentOutcome.message}</Text>
+        </View>
+
+        <View style={styles.surfaceCard}>
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Amount</Text>
+            <Text style={styles.billTotalLabel}>₹{paymentOutcome.amountRupees}</Text>
+          </View>
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Order ID</Text>
+            <Text style={styles.billValue}>{paymentOutcome.orderId}</Text>
+          </View>
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Live status</Text>
+            <Text style={[styles.billValue, { color: COLORS.accent }]}>
+              {checkingPendingStatus
+                ? 'Checking with Razorpay...'
+                : 'Waiting for UPI / bank confirmation'}
+            </Text>
+          </View>
+          <View style={styles.divider} />
+          <Text style={styles.statusReassurance}>
+            Please do not pay a second time. We automatically check for confirmation every few seconds, and if any debited payment fails, Razorpay reverses it automatically within 5–7 business days.
+          </Text>
+        </View>
+
+        <TouchableOpacity
+          style={[styles.primaryButton, checkingPendingStatus && { opacity: 0.75 }]}
+          disabled={checkingPendingStatus}
+          activeOpacity={0.88}
+          onPress={() => {
+            setPendingPollCount(0);
+            void checkPendingOrderStatus(
+              paymentOutcome.razorpayOrderId,
+              paymentOutcome.orderId,
+              paymentOutcome.amountRupees
+            );
+          }}
+        >
+          <View style={styles.buttonInlineRow}>
+            <RefreshCw
+              size={18}
+              color={COLORS.white}
+              strokeWidth={ICON.strokeWidth}
+            />
+            <Text style={styles.primaryButtonLabel}>
+              {checkingPendingStatus ? 'Checking status...' : 'Check payment status now'}
+            </Text>
+          </View>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.secondaryButton, { marginTop: SPACING.md }]}
+          activeOpacity={0.85}
+          onPress={() => router.push('/orders')}
+        >
+          <Text style={styles.secondaryButtonLabel}>View passes & receipts</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.secondaryTextLink}
+          onPress={() => router.push('/legal?tab=contact')}
+        >
+          <Text style={styles.secondaryTextLinkLabel}>Need help? Contact support</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.secondaryTextLink}
+          onPress={() => setPaymentOutcome(null)}
+        >
+          <Text style={[styles.billCaption, { textAlign: 'center' }]}>
+            Return to checkout
+          </Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  // PAYMENT FAILED STATE
+  if (paymentOutcome?.status === 'failed') {
+    return (
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.statusHero}>
+          <View style={[styles.statusBadge, styles.statusBadgeFailed]}>
+            <AlertCircle
+              size={28}
+              color={COLORS.danger}
+              strokeWidth={ICON.strokeWidth}
+            />
+          </View>
+          <Text style={styles.pageTitle}>Payment didn't go through</Text>
+          <Text style={styles.pageBody}>{paymentOutcome.reason}</Text>
+        </View>
+
+        <View style={styles.surfaceCard}>
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Amount</Text>
+            <Text style={styles.billTotalLabel}>₹{paymentOutcome.amountRupees}</Text>
+          </View>
+          {paymentOutcome.orderId ? (
+            <View style={styles.billRow}>
+              <Text style={styles.billLabel}>Order ID</Text>
+              <Text style={styles.billValue}>{paymentOutcome.orderId}</Text>
+            </View>
+          ) : null}
+          <View style={styles.divider} />
+          <Text style={styles.statusReassurance}>
+            No exit pass was issued. If any amount was debited by your bank or UPI app, Razorpay automatically reverses it to your source account.
+          </Text>
+        </View>
+
+        <TouchableOpacity
+          style={styles.primaryButton}
+          activeOpacity={0.88}
+          onPress={() => {
+            setPaymentOutcome(null);
+            void handlePayNow();
+          }}
+        >
+          <Text style={styles.primaryButtonLabel}>Try payment again</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.secondaryButton, { marginTop: SPACING.md }]}
+          activeOpacity={0.85}
+          onPress={() => {
+            setPaymentOutcome(null);
+            router.replace('/shop');
+          }}
+        >
+          <Text style={styles.secondaryButtonLabel}>Back to cart</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.secondaryTextLink}
+          onPress={() => router.push('/legal?tab=refunds')}
+        >
+          <Text style={styles.secondaryTextLinkLabel}>
+            Contact support & refund policy
+          </Text>
         </TouchableOpacity>
       </ScrollView>
     );
@@ -644,6 +967,40 @@ export default function CheckoutScreen() {
           {walletError && <Text style={styles.errorText}>{walletError}</Text>}
         </View>
       )}
+
+      {!isForcedCounterCheckout &&
+        pendingRazorpayOrder &&
+        !isProcessingPayment && (
+          <View style={styles.pendingCheckBanner}>
+            <Text style={styles.billCaption}>
+              Closed Razorpay after approving UPI for {pendingRazorpayOrder.internal_order_id}?
+            </Text>
+            <TouchableOpacity
+              style={styles.pendingCheckBtn}
+              activeOpacity={0.82}
+              onPress={() => {
+                setPendingPollCount(0);
+                setPaymentOutcome({
+                  status: 'pending',
+                  orderId: pendingRazorpayOrder.internal_order_id,
+                  razorpayOrderId: pendingRazorpayOrder.order_id,
+                  amountRupees: totalPrice,
+                  message:
+                    'Checking whether your UPI payment completed with Razorpay.',
+                });
+                void checkPendingOrderStatus(
+                  pendingRazorpayOrder.order_id,
+                  pendingRazorpayOrder.internal_order_id,
+                  totalPrice
+                );
+              }}
+            >
+              <Text style={styles.pendingCheckBtnText}>
+                Already paid? Check payment status
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
       {/* Single Primary Action */}
       <TouchableOpacity
@@ -946,6 +1303,74 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   invoiceActionBtnText: {
     fontFamily: FONTS.sans,
     fontSize: TYPOGRAPHY.bodySize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.accent,
+  },
+  successBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  statusHero: {
+    alignItems: 'flex-start',
+    marginBottom: SPACING.section,
+    gap: SPACING.sm,
+  },
+  statusBadge: {
+    width: 52,
+    height: 52,
+    borderRadius: RADIUS.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.xs,
+  },
+  statusBadgePending: {
+    backgroundColor: COLORS.tagBg,
+  },
+  statusBadgeFailed: {
+    backgroundColor: COLORS.dangerBg,
+  },
+  statusReassurance: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightRegular,
+    color: COLORS.textSecondary,
+    lineHeight: 18,
+  },
+  buttonInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.sm,
+  },
+  secondaryButton: {
+    height: TOUCH_TARGET.primaryButtonHeight,
+    backgroundColor: COLORS.tagBg,
+    borderRadius: RADIUS.button,
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+  },
+  secondaryButtonLabel: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.bodySize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.accent,
+  },
+  pendingCheckBanner: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.card,
+    padding: SPACING.md,
+    marginBottom: SPACING.md,
+    gap: SPACING.xs,
+  },
+  pendingCheckBtn: {
+    alignSelf: 'flex-start',
+    paddingVertical: SPACING.xs,
+  },
+  pendingCheckBtnText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.accent,
   },

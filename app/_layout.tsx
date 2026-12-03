@@ -1,8 +1,8 @@
 import React, { useMemo } from 'react';
-import { View, StyleSheet, Platform, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, Platform, TouchableOpacity } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { ArrowLeft, Home } from 'lucide-react-native';
+import { ArrowLeft, Home, AlertTriangle } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
   ThemeColors,
@@ -11,7 +11,79 @@ import {
   TYPOGRAPHY,
   ICON,
   SPACING,
+  RADIUS,
+  TOUCH_TARGET,
 } from '../theme/tokens';
+
+export function ErrorBoundary({
+  error,
+  retry,
+}: {
+  error: Error;
+  retry: () => void;
+}) {
+  let darkPref = false;
+  try {
+    darkPref = Boolean(useCartStore.getState().isDarkMode);
+  } catch {
+    darkPref = false;
+  }
+
+  const COLORS = getThemeColors(darkPref);
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+  const safeMessage =
+    typeof error?.message === 'string' && error.message.trim()
+      ? error.message.trim().slice(0, 180)
+      : 'Unexpected application error';
+
+  return (
+    <View style={styles.outerBackdrop}>
+      <StatusBar style={darkPref ? 'light' : 'dark'} />
+      <View style={[styles.appFrame, styles.errorContainer]}>
+        <View style={styles.errorHero}>
+          <View style={styles.errorIconCircle}>
+            <AlertTriangle
+              size={28}
+              color={COLORS.danger}
+              strokeWidth={ICON.strokeWidth}
+            />
+          </View>
+          <Text style={styles.errorTitle}>Something went wrong</Text>
+          <Text style={styles.errorBody}>
+            ExpressCart hit an unexpected hiccup. Your cart and receipts are safely saved.
+          </Text>
+        </View>
+
+        <View style={styles.errorDetailBox}>
+          <Text style={styles.errorDetailText}>{safeMessage}</Text>
+        </View>
+
+        <View style={styles.errorActions}>
+          <TouchableOpacity
+            style={styles.errorPrimaryBtn}
+            onPress={retry}
+            activeOpacity={0.88}
+          >
+            <Text style={styles.errorPrimaryBtnLabel}>Try again</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.errorSecondaryBtn}
+            activeOpacity={0.85}
+            onPress={() => {
+              if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                window.location.href = '/';
+              } else {
+                retry();
+              }
+            }}
+          >
+            <Text style={styles.errorSecondaryBtnLabel}>Go to Home</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </View>
+  );
+}
 
 export default function RootLayout() {
   const router = useRouter();
@@ -122,6 +194,13 @@ export default function RootLayout() {
               headerBackTitle: 'Back',
             }}
           />
+          <Stack.Screen
+            name="+not-found"
+            options={{
+              title: 'Page not found',
+              headerBackTitle: 'Home',
+            }}
+          />
         </Stack>
       </View>
     </View>
@@ -156,5 +235,81 @@ const createStyles = (COLORS: ThemeColors) =>
       alignItems: 'center',
       justifyContent: 'center',
       marginHorizontal: SPACING.xs,
+    },
+    errorContainer: {
+      justifyContent: 'center',
+      paddingHorizontal: SPACING.page,
+      paddingVertical: SPACING.xl,
+    },
+    errorHero: {
+      alignItems: 'flex-start',
+      marginBottom: SPACING.section,
+      gap: SPACING.sm,
+    },
+    errorIconCircle: {
+      width: 52,
+      height: 52,
+      borderRadius: RADIUS.full,
+      backgroundColor: COLORS.dangerBg,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: SPACING.xs,
+    },
+    errorTitle: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.titleSize,
+      fontWeight: TYPOGRAPHY.weightSemibold,
+      color: COLORS.textPrimary,
+      letterSpacing: -0.3,
+    },
+    errorBody: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.bodySize,
+      fontWeight: TYPOGRAPHY.weightRegular,
+      color: COLORS.textSecondary,
+      lineHeight: TYPOGRAPHY.bodyLineHeight,
+    },
+    errorDetailBox: {
+      backgroundColor: COLORS.surface,
+      borderRadius: RADIUS.card,
+      padding: SPACING.page,
+      marginBottom: SPACING.section,
+    },
+    errorDetailText: {
+      fontFamily: FONTS.mono,
+      fontSize: TYPOGRAPHY.captionSize,
+      color: COLORS.danger,
+      lineHeight: TYPOGRAPHY.captionLineHeight,
+    },
+    errorActions: {
+      gap: SPACING.md,
+    },
+    errorPrimaryBtn: {
+      height: TOUCH_TARGET.primaryButtonHeight,
+      backgroundColor: COLORS.accent,
+      borderRadius: RADIUS.button,
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '100%',
+    },
+    errorPrimaryBtnLabel: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.bodySize,
+      fontWeight: TYPOGRAPHY.weightSemibold,
+      color: COLORS.white,
+    },
+    errorSecondaryBtn: {
+      height: TOUCH_TARGET.primaryButtonHeight,
+      backgroundColor: COLORS.tagBg,
+      borderRadius: RADIUS.button,
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '100%',
+    },
+    errorSecondaryBtnLabel: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.bodySize,
+      fontWeight: TYPOGRAPHY.weightSemibold,
+      color: COLORS.accent,
     },
   });
