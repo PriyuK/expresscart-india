@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, ComponentRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -22,6 +22,7 @@ import {
   X,
   WifiOff,
   Users,
+  ArrowUp,
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
 import ProductThumb from '../components/ProductThumb';
@@ -81,6 +82,8 @@ export default function ShopScreen() {
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
 
+  const mainScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const [showScrollTop, setShowScrollTop] = useState(false);
   const [isScanning, setIsScanning] = useState(true);
   const [isRollingSleep, setIsRollingSleep] = useState(false);
   const [activeTab, setActiveTab] = useState<'cart' | 'catalog'>('cart');
@@ -308,13 +311,20 @@ export default function ShopScreen() {
   );
 
   const handleMainScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+    const scrolledPastScanner = contentOffset.y > 170;
+    setShowScrollTop((prev) => (prev === scrolledPastScanner ? prev : scrolledPastScanner));
+
     if (activeTab !== 'catalog' || visibleCatalogCount >= filteredCatalog.length) {
       return;
     }
-    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
     if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 320) {
       setVisibleCatalogCount((c) => Math.min(filteredCatalog.length, c + 30));
     }
+  };
+
+  const scrollToScannerTop = () => {
+    mainScrollRef.current?.scrollTo({ y: 0, animated: true });
   };
 
   const cart1Count = items.reduce((sum, i) => sum + i.quantity, 0);
@@ -338,15 +348,19 @@ export default function ShopScreen() {
   const totalPrice = Math.max(0, rawStorePrice - totalPromoDiscount);
   const totalSavings = totalMrp - totalPrice;
   const isOverExpressLimit = totalItemCount > EXPRESS_BASKET_LIMIT;
+  const hasFloatingNotices = Boolean(
+    unscannedDropAlert || duplicateFamilyAlert || scanBanner
+  );
 
   return (
     <View style={styles.screen}>
       <ScrollView
+        ref={mainScrollRef}
         style={styles.mainScroll}
         contentContainerStyle={styles.mainScrollContent}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        scrollEventThrottle={200}
+        scrollEventThrottle={100}
         onScroll={handleMainScroll}
       >
         {/* Calm Offline Notice — only when offline */}
@@ -952,29 +966,45 @@ export default function ShopScreen() {
           </View>
         )}
 
-        {/* Single Primary Action Footer */}
+        {showScrollTop && (
+          <TouchableOpacity
+            style={[
+              styles.scrollTopBtn,
+              { bottom: hasFloatingNotices ? 128 : 72 },
+            ]}
+            onPress={scrollToScannerTop}
+            activeOpacity={0.85}
+          >
+            <ArrowUp
+              size={16}
+              color={COLORS.white}
+              strokeWidth={ICON.strokeWidth}
+            />
+            <Text style={styles.scrollTopBtnText}>Scanner</Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Compact Single-Row Action Footer */}
         <View style={styles.footerBar}>
-          <View style={styles.footerSummaryRow}>
-            <Text style={styles.footerSummaryText}>
-              {totalItemCount} {totalItemCount === 1 ? 'item' : 'items'}
-              {totalSavings > 0 ? ` · Saving ₹${totalSavings}` : ''}
-            </Text>
+          <View style={styles.footerLeftCol}>
             <Text style={styles.footerTotalText}>₹{totalPrice}</Text>
+            <Text style={styles.footerSummaryText} numberOfLines={1}>
+              {totalItemCount} {totalItemCount === 1 ? 'item' : 'items'}
+              {totalSavings > 0 ? ` · Save ₹${totalSavings}` : ''}
+            </Text>
           </View>
 
           <TouchableOpacity
             style={[
-              styles.primaryButton,
+              styles.compactCheckoutBtn,
               totalItemCount === 0 && styles.primaryButtonDisabled,
             ]}
             disabled={totalItemCount === 0}
             onPress={() => router.push('/checkout')}
             activeOpacity={0.88}
           >
-            <Text style={styles.primaryButtonLabel}>
-              {totalItemCount > 0
-                ? `Continue to checkout · ₹${totalPrice}`
-                : 'Scan an item to checkout'}
+            <Text style={styles.compactCheckoutBtnLabel}>
+              {totalItemCount > 0 ? 'Checkout' : 'Scan items'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -994,7 +1024,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   mainScrollContent: {
     flexGrow: 1,
-    paddingBottom: 96,
+    paddingBottom: 80,
   },
   offlineBanner: {
     flexDirection: 'row',
@@ -1249,7 +1279,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     position: 'absolute',
     left: SPACING.md,
     right: SPACING.md,
-    bottom: 112,
+    bottom: 68,
     zIndex: 30,
     gap: SPACING.xs,
   },
@@ -1435,16 +1465,20 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightSemibold,
   },
   footerBar: {
-    backgroundColor: COLORS.background,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.divider,
-    padding: SPACING.page,
-    gap: SPACING.sm,
-  },
-  footerSummaryRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    backgroundColor: COLORS.background,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.divider,
+    paddingHorizontal: SPACING.page,
+    paddingVertical: SPACING.sm,
+    gap: SPACING.md,
+  },
+  footerLeftCol: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
   },
   footerSummaryText: {
     fontFamily: FONTS.sans,
@@ -1454,24 +1488,44 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   footerTotalText: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
+    fontSize: 18,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.textPrimary,
+    lineHeight: 22,
   },
-  primaryButton: {
-    height: TOUCH_TARGET.primaryButtonHeight,
+  compactCheckoutBtn: {
+    height: 40,
+    minWidth: 132,
+    paddingHorizontal: SPACING.page,
     backgroundColor: COLORS.accent,
-    borderRadius: RADIUS.button,
+    borderRadius: RADIUS.card,
     alignItems: 'center',
     justifyContent: 'center',
-    width: '100%',
   },
   primaryButtonDisabled: {
-    opacity: 0.4,
+    opacity: 0.45,
   },
-  primaryButtonLabel: {
+  compactCheckoutBtnLabel: {
     fontFamily: FONTS.sans,
     fontSize: TYPOGRAPHY.bodySize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.white,
+  },
+  scrollTopBtn: {
+    position: 'absolute',
+    right: SPACING.page,
+    zIndex: 35,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
+    backgroundColor: COLORS.accent,
+    borderRadius: RADIUS.full,
+    paddingHorizontal: SPACING.md,
+    height: 36,
+  },
+  scrollTopBtnText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.white,
   },
