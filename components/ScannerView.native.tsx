@@ -45,6 +45,9 @@ export interface ScannerViewProps {
     scannedAt: number;
   } | null;
   onCartWatchEvent?: (event: CartWatchEvent) => void;
+  manualValue?: string;
+  onManualChange?: (text: string) => void;
+  onManualSubmitOverride?: (text: string) => void;
 }
 
 const DIFFERENT_BARCODE_DEBOUNCE_MS = 600;
@@ -63,6 +66,9 @@ export default function ScannerView({
   cooldownLabel,
   manualSubmitLabel = 'Add',
   showManualEntry = true,
+  manualValue,
+  onManualChange,
+  onManualSubmitOverride,
 }: ScannerViewProps) {
   const isDarkMode = useCartStore((s) => s.isDarkMode);
   const COLORS = getThemeColors(isDarkMode);
@@ -83,6 +89,18 @@ export default function ScannerView({
   const [flashActive, setFlashActive] = useState(false);
   const [cooldownActive, setCooldownActive] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
+
+  const isControlledManual =
+    manualValue !== undefined && Boolean(onManualChange);
+  const currentManualValue = isControlledManual ? manualValue! : manualBarcode;
+
+  const updateManualValue = (val: string) => {
+    if (isControlledManual) {
+      onManualChange?.(val);
+    } else {
+      setManualBarcode(val);
+    }
+  };
 
   const triggerScan = (data: string, bypassSameLock = false) => {
     const cleaned = data.trim();
@@ -119,9 +137,14 @@ export default function ScannerView({
   };
 
   const handleManualSubmit = () => {
-    if (!manualBarcode.trim()) return;
-    triggerScan(manualBarcode.trim(), true);
-    setManualBarcode('');
+    const cleaned = currentManualValue.trim();
+    if (!cleaned) return;
+    if (onManualSubmitOverride) {
+      onManualSubmitOverride(cleaned);
+      return;
+    }
+    triggerScan(cleaned, true);
+    updateManualValue('');
   };
 
   return (
@@ -230,8 +253,8 @@ export default function ScannerView({
         <View style={styles.manualEntryBar}>
           <TextInput
             style={styles.manualInput}
-            value={manualBarcode}
-            onChangeText={setManualBarcode}
+            value={currentManualValue}
+            onChangeText={updateManualValue}
             placeholder={manualPlaceholder}
             placeholderTextColor={COLORS.textSecondary}
             onSubmitEditing={handleManualSubmit}
@@ -240,9 +263,9 @@ export default function ScannerView({
           <TouchableOpacity
             style={[
               styles.manualSubmitBtn,
-              !manualBarcode.trim() && styles.manualSubmitBtnDisabled,
+              !currentManualValue.trim() && styles.manualSubmitBtnDisabled,
             ]}
-            disabled={!manualBarcode.trim()}
+            disabled={!currentManualValue.trim()}
             onPress={handleManualSubmit}
             activeOpacity={0.85}
           >

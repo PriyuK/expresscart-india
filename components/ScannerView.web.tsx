@@ -18,6 +18,7 @@ import {
   Flashlight,
   FlashlightOff,
   ImagePlus,
+  X,
 } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
@@ -65,6 +66,9 @@ export interface ScannerViewProps {
     scannedAt: number;
   } | null;
   onCartWatchEvent?: (event: CartWatchEvent) => void;
+  manualValue?: string;
+  onManualChange?: (text: string) => void;
+  onManualSubmitOverride?: (text: string) => void;
 }
 
 const DIFFERENT_BARCODE_DEBOUNCE_MS = 550;
@@ -108,6 +112,9 @@ export default function ScannerView({
   enableCartWatch = false,
   lastScannedProduct = null,
   onCartWatchEvent,
+  manualValue,
+  onManualChange,
+  onManualSubmitOverride,
 }: ScannerViewProps) {
   const isDarkMode = useCartStore((s) => s.isDarkMode);
   const COLORS = getThemeColors(isDarkMode);
@@ -158,6 +165,18 @@ export default function ScannerView({
   const [manualBarcode, setManualBarcode] = useState('');
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+
+  const isControlledManual =
+    manualValue !== undefined && Boolean(onManualChange);
+  const currentManualValue = isControlledManual ? manualValue! : manualBarcode;
+
+  const updateManualValue = (val: string) => {
+    if (isControlledManual) {
+      onManualChange?.(val);
+    } else {
+      setManualBarcode(val);
+    }
+  };
   const [scanHint, setScanHint] = useState<{
     kind: 'low_light' | 'trouble';
     text: string;
@@ -681,9 +700,14 @@ export default function ScannerView({
   }, [enableCartWatch, cameraStarted, scanMode]);
 
   const handleManualSubmit = () => {
-    if (!manualBarcode.trim()) return;
-    triggerScan(manualBarcode.trim(), { bypassHoldLock: true });
-    setManualBarcode('');
+    const cleaned = currentManualValue.trim();
+    if (!cleaned) return;
+    if (onManualSubmitOverride) {
+      onManualSubmitOverride(cleaned);
+      return;
+    }
+    triggerScan(cleaned, { bypassHoldLock: true });
+    updateManualValue('');
   };
 
   return (
@@ -875,15 +899,30 @@ export default function ScannerView({
 
       {showManualEntry && (
         <View style={styles.manualEntryBar}>
-          <TextInput
-            style={styles.manualInput}
-            value={manualBarcode}
-            onChangeText={setManualBarcode}
-            placeholder={manualPlaceholder}
-            placeholderTextColor={COLORS.textSecondary}
-            onSubmitEditing={handleManualSubmit}
-            returnKeyType="done"
-          />
+          <View style={styles.manualInputWrap}>
+            <TextInput
+              style={styles.manualInput}
+              value={currentManualValue}
+              onChangeText={updateManualValue}
+              placeholder={manualPlaceholder}
+              placeholderTextColor={COLORS.textSecondary}
+              onSubmitEditing={handleManualSubmit}
+              returnKeyType="done"
+            />
+            {currentManualValue.length > 0 && (
+              <TouchableOpacity
+                style={styles.manualClearBtn}
+                onPress={() => updateManualValue('')}
+                accessibilityLabel="Clear input"
+              >
+                <X
+                  size={15}
+                  color={COLORS.textSecondary}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              </TouchableOpacity>
+            )}
+          </View>
           {scanMode === 'barcode' && (
             <TouchableOpacity
               style={styles.photoScanBtn}
@@ -901,9 +940,9 @@ export default function ScannerView({
           <TouchableOpacity
             style={[
               styles.manualSubmitBtn,
-              !manualBarcode.trim() && styles.manualSubmitBtnDisabled,
+              !currentManualValue.trim() && styles.manualSubmitBtnDisabled,
             ]}
-            disabled={!manualBarcode.trim()}
+            disabled={!currentManualValue.trim()}
             onPress={handleManualSubmit}
             activeOpacity={0.85}
           >
@@ -1120,30 +1159,44 @@ const createStyles = (COLORS: ThemeColors) =>
       paddingHorizontal: SPACING.page,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: SPACING.sm,
+      gap: 6,
+    },
+    manualInputWrap: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      height: 36,
+      backgroundColor: COLORS.surface,
+      borderRadius: RADIUS.card,
+      paddingLeft: SPACING.md,
+      paddingRight: 4,
     },
     manualInput: {
       flex: 1,
-      height: 38,
-      backgroundColor: COLORS.surface,
-      borderRadius: RADIUS.card,
-      paddingHorizontal: SPACING.md,
+      height: 36,
+      minWidth: 0,
       fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.bodySize,
+      fontSize: 14,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.textPrimary,
     },
+    manualClearBtn: {
+      width: 28,
+      height: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     photoScanBtn: {
-      width: 38,
-      height: 38,
+      width: 36,
+      height: 36,
       borderRadius: RADIUS.card,
       backgroundColor: COLORS.surface,
       alignItems: 'center',
       justifyContent: 'center',
     },
     manualSubmitBtn: {
-      height: 38,
-      paddingHorizontal: SPACING.page,
+      height: 36,
+      paddingHorizontal: SPACING.md,
       backgroundColor: COLORS.accent,
       borderRadius: RADIUS.card,
       alignItems: 'center',
@@ -1154,7 +1207,7 @@ const createStyles = (COLORS: ThemeColors) =>
     },
     manualSubmitText: {
       fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.bodySize,
+      fontSize: 13,
       fontWeight: TYPOGRAPHY.weightSemibold,
       color: COLORS.white,
     },

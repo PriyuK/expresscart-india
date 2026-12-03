@@ -18,7 +18,6 @@ import {
   Minus,
   Trash2,
   ShoppingBag,
-  Search,
   X,
   WifiOff,
   Users,
@@ -51,6 +50,22 @@ import {
 } from '../theme/tokens';
 
 const EXPRESS_BASKET_LIMIT = 25;
+
+const formatCleanName = (name: string): string => {
+  const cleaned = name.replace(/^\d{5,}\s+/, '').trim();
+  return cleaned || name;
+};
+
+const formatCleanUnit = (rawUnit?: string, fallbackGrams?: number): string => {
+  const base = (rawUnit || `${fallbackGrams ?? 0} g`).trim();
+  return base
+    .replace(
+      /(\d+(?:\.\d+)?)\s*(g|kg|ml|l)\s+\2\b/gi,
+      (_, num, u) => `${num} ${u.toLowerCase()}`
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+};
 
 export default function ShopScreen() {
   const router = useRouter();
@@ -278,6 +293,27 @@ export default function ShopScreen() {
     }
   };
 
+  const handleUnifiedInputChange = (val: string) => {
+    setSearchQuery(val);
+    const trimmed = val.trim();
+    if (trimmed.length > 0 && !/^\d+$/.test(trimmed) && activeTab !== 'catalog') {
+      setActiveTab('catalog');
+    }
+  };
+
+  const handleUnifiedInputSubmit = (raw: string) => {
+    const cleaned = raw.trim();
+    if (!cleaned) return;
+    const isBarcodeLike =
+      /^\d{4,}$/.test(cleaned) || Boolean(catalogByBarcode[cleaned]);
+    if (isBarcodeLike) {
+      handleBarcodeScan(cleaned);
+      setSearchQuery('');
+    } else {
+      setActiveTab('catalog');
+    }
+  };
+
   const activeSlotItems = activeCartSlot === 1 ? items : familySecondaryItems;
   const combinedItems = getCombinedCartItems();
 
@@ -386,6 +422,10 @@ export default function ShopScreen() {
             onWakeScanner={() => setIsRollingSleep(false)}
             cartTotalPrice={totalPrice}
             cartItemCount={totalItemCount}
+            manualPlaceholder="Search items or enter barcode"
+            manualValue={searchQuery}
+            onManualChange={handleUnifiedInputChange}
+            onManualSubmitOverride={handleUnifiedInputSubmit}
             enableCartWatch={true}
             lastScannedProduct={lastScannedProduct}
             onCartWatchEvent={handleCartWatchEvent}
@@ -574,17 +614,17 @@ export default function ShopScreen() {
                       imageUrl={item.imageUrl || catalogInfo?.imageUrl}
                       brand={item.brand || catalogInfo?.brand}
                       name={item.name}
-                      size={56}
+                      size={44}
                       colors={COLORS}
                       backgroundColor={COLORS.background}
                     />
 
                     <View style={styles.itemInfo}>
                       <Text style={styles.itemName} numberOfLines={2}>
-                        {item.name}
+                        {formatCleanName(item.name)}
                       </Text>
-                      <Text style={styles.itemWeight}>
-                        {unit}
+                      <Text style={styles.itemWeight} numberOfLines={1}>
+                        {formatCleanUnit(unit, item.weightGrams)}
                         {(item.priceSource || catalogInfo?.priceSource) === 'ESTIMATED'
                           ? ' · Est. price'
                           : ''}
@@ -619,7 +659,7 @@ export default function ShopScreen() {
                         }
                       >
                         <Minus
-                          size={ICON.size}
+                          size={16}
                           color={COLORS.textPrimary}
                           strokeWidth={ICON.strokeWidth}
                         />
@@ -632,7 +672,7 @@ export default function ShopScreen() {
                         }
                       >
                         <Plus
-                          size={ICON.size}
+                          size={16}
                           color={COLORS.textPrimary}
                           strokeWidth={ICON.strokeWidth}
                         />
@@ -646,33 +686,6 @@ export default function ShopScreen() {
         ) : (
           /* TAB 2: BROWSE ITEMS */
           <View>
-            <View style={styles.searchBarRow}>
-              <Search
-                size={ICON.size}
-                color={COLORS.textSecondary}
-                strokeWidth={ICON.strokeWidth}
-              />
-              <TextInput
-                style={styles.searchInput}
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder="Search items..."
-                placeholderTextColor={COLORS.textSecondary}
-              />
-              {searchQuery.length > 0 && (
-                <TouchableOpacity
-                  style={styles.noticeDismiss}
-                  onPress={() => setSearchQuery('')}
-                >
-                  <X
-                    size={ICON.size}
-                    color={COLORS.textSecondary}
-                    strokeWidth={ICON.strokeWidth}
-                  />
-                </TouchableOpacity>
-              )}
-            </View>
-
             <View style={styles.categoryScrollWrapper}>
               <ScrollView
                 horizontal
@@ -759,17 +772,17 @@ export default function ShopScreen() {
                         imageUrl={item.imageUrl}
                         brand={item.brand}
                         name={item.name}
-                        size={56}
+                        size={44}
                         colors={COLORS}
                         backgroundColor={COLORS.background}
                       />
 
                       <View style={styles.itemInfo}>
-                        <Text style={styles.itemName} numberOfLines={2}>
-                          {item.name}
+                        <Text style={styles.itemName} numberOfLines={1}>
+                          {formatCleanName(item.name)}
                         </Text>
-                        <Text style={styles.itemWeight}>
-                          {item.unit} · {item.aisle}
+                        <Text style={styles.itemWeight} numberOfLines={1}>
+                          {formatCleanUnit(item.unit, item.weightGrams)}
                           {item.priceSource === 'ESTIMATED' ? ' · Est. price' : ''}
                         </Text>
 
@@ -807,7 +820,7 @@ export default function ShopScreen() {
                             }
                           >
                             <Minus
-                              size={ICON.size}
+                              size={16}
                               color={COLORS.textPrimary}
                               strokeWidth={ICON.strokeWidth}
                             />
@@ -820,7 +833,7 @@ export default function ShopScreen() {
                             }
                           >
                             <Plus
-                              size={ICON.size}
+                              size={16}
                               color={COLORS.textPrimary}
                               strokeWidth={ICON.strokeWidth}
                             />
@@ -1174,7 +1187,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.page,
-    paddingVertical: SPACING.sm,
+    paddingVertical: 6,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.divider,
     gap: SPACING.sm,
@@ -1182,16 +1195,16 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   segmentedTabs: {
     flexDirection: 'row',
     backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    padding: SPACING.xs,
+    borderRadius: 10,
+    padding: 3,
     flex: 1,
   },
   tabBtn: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 32,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: SPACING.sm,
+    borderRadius: 8,
   },
   tabBtnActive: {
     backgroundColor: COLORS.background,
@@ -1207,8 +1220,8 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightSemibold,
   },
   clearBtn: {
-    width: TOUCH_TARGET.min,
-    height: TOUCH_TARGET.min,
+    width: 34,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1258,8 +1271,10 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     color: COLORS.accent,
   },
   itemsListSection: {
-    padding: SPACING.page,
-    gap: SPACING.md,
+    paddingHorizontal: SPACING.page,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.md,
+    gap: SPACING.sm,
   },
   showMoreBtn: {
     minHeight: TOUCH_TARGET.min,
@@ -1314,13 +1329,14 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     backgroundColor: COLORS.surface,
     borderRadius: RADIUS.card,
-    padding: SPACING.md,
-    gap: SPACING.md,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 10,
   },
   itemThumb: {
-    width: 56,
-    height: 56,
-    borderRadius: RADIUS.card,
+    width: 44,
+    height: 44,
+    borderRadius: 10,
     backgroundColor: COLORS.background,
   },
   itemInfo: {
@@ -1329,27 +1345,29 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   itemName: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
+    fontSize: 14,
+    lineHeight: 18,
+    fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.textPrimary,
-    marginBottom: 2,
+    marginBottom: 1,
   },
   itemWeight: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
+    fontSize: 12,
+    lineHeight: 15,
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.textSecondary,
-    marginBottom: SPACING.xs,
+    marginBottom: 3,
   },
   itemPriceRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 6,
     flexWrap: 'wrap',
   },
   itemPrice: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
+    fontSize: 14,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.textPrimary,
   },
@@ -1362,13 +1380,13 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   discountTag: {
     backgroundColor: COLORS.discountBg,
-    paddingHorizontal: SPACING.sm,
-    paddingVertical: 2,
-    borderRadius: RADIUS.card,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
   },
   discountTagText: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
+    fontSize: 11,
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.discountText,
   },
@@ -1377,39 +1395,40 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontSize: TYPOGRAPHY.captionSize,
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.accent,
-    marginTop: SPACING.xs,
+    marginTop: 2,
   },
   qtyStepper: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.background,
-    borderRadius: RADIUS.card,
+    borderRadius: 10,
   },
   qtyTouch: {
-    width: 36,
-    height: TOUCH_TARGET.min,
+    width: 30,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
   },
   qtyValue: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
+    fontSize: 13,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.textPrimary,
-    minWidth: 20,
+    minWidth: 18,
     textAlign: 'center',
   },
   addBtn: {
-    minHeight: TOUCH_TARGET.min,
-    paddingHorizontal: SPACING.page,
+    minHeight: 34,
+    minWidth: 58,
+    paddingHorizontal: 12,
     backgroundColor: COLORS.background,
-    borderRadius: RADIUS.card,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addBtnText: {
     fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
+    fontSize: 13,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.accent,
   },
@@ -1417,36 +1436,18 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     flex: 1,
     minHeight: 0,
   },
-  searchBarRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    backgroundColor: COLORS.surface,
-    marginHorizontal: SPACING.page,
-    marginTop: SPACING.md,
-    paddingLeft: SPACING.md,
-    borderRadius: RADIUS.card,
-    minHeight: TOUCH_TARGET.min,
-  },
-  searchInput: {
-    flex: 1,
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textPrimary,
-    paddingVertical: SPACING.sm,
-  },
   categoryScrollWrapper: {
-    paddingVertical: SPACING.sm,
+    paddingTop: 6,
+    paddingBottom: 4,
   },
   categoryScroll: {
     paddingHorizontal: SPACING.page,
-    gap: SPACING.sm,
+    gap: 6,
   },
   catPill: {
-    minHeight: 36,
-    paddingHorizontal: SPACING.md,
-    borderRadius: RADIUS.card,
+    minHeight: 30,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.full,
     backgroundColor: COLORS.surface,
     alignItems: 'center',
     justifyContent: 'center',
