@@ -47,7 +47,8 @@ export interface ScannerViewProps {
   onCartWatchEvent?: (event: CartWatchEvent) => void;
 }
 
-const DEBOUNCE_MS = 1000;
+const DIFFERENT_BARCODE_DEBOUNCE_MS = 600;
+const SAME_BARCODE_COOLDOWN_MS = 3500;
 
 export default function ScannerView({
   onScan,
@@ -78,18 +79,26 @@ export default function ScannerView({
 
   const [permission, requestPermission] = useCameraPermissions();
   const lastScannedTime = useRef<number>(0);
+  const lastScannedCode = useRef<string | null>(null);
   const [flashActive, setFlashActive] = useState(false);
   const [cooldownActive, setCooldownActive] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
 
-  const triggerScan = (data: string) => {
+  const triggerScan = (data: string, bypassSameLock = false) => {
     const cleaned = data.trim();
     if (!cleaned) return;
     const now = Date.now();
-    if (now - lastScannedTime.current < DEBOUNCE_MS) {
-      return;
+    if (!bypassSameLock) {
+      const waitMs =
+        lastScannedCode.current === cleaned
+          ? SAME_BARCODE_COOLDOWN_MS
+          : DIFFERENT_BARCODE_DEBOUNCE_MS;
+      if (now - lastScannedTime.current < waitMs) {
+        return;
+      }
     }
     lastScannedTime.current = now;
+    lastScannedCode.current = cleaned;
 
     if (onWakeScanner) {
       onWakeScanner();
@@ -98,7 +107,7 @@ export default function ScannerView({
     setFlashActive(true);
     setCooldownActive(true);
     setTimeout(() => setFlashActive(false), 220);
-    setTimeout(() => setCooldownActive(false), DEBOUNCE_MS);
+    setTimeout(() => setCooldownActive(false), DIFFERENT_BARCODE_DEBOUNCE_MS);
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     onScan(cleaned);
@@ -106,12 +115,12 @@ export default function ScannerView({
 
   const handleBarcodeScanned = (result: BarcodeScanningResult) => {
     if (!isScanning || isRollingSleep || !result?.data) return;
-    triggerScan(result.data);
+    triggerScan(result.data, false);
   };
 
   const handleManualSubmit = () => {
     if (!manualBarcode.trim()) return;
-    triggerScan(manualBarcode.trim());
+    triggerScan(manualBarcode.trim(), true);
     setManualBarcode('');
   };
 

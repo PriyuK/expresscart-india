@@ -67,7 +67,8 @@ export interface ScannerViewProps {
   onCartWatchEvent?: (event: CartWatchEvent) => void;
 }
 
-const DEBOUNCE_MS = 1000;
+const DIFFERENT_BARCODE_DEBOUNCE_MS = 550;
+const MOVE_AWAY_RELEASE_MS = 1100;
 const LENS_ALARM_REPEAT_MS = 4000;
 const TROUBLE_HINT_DELAY_MS = 5000;
 
@@ -145,9 +146,12 @@ export default function ScannerView({
   cartItemCountRef.current = cartItemCount;
   const cameraStartedAtRef = useRef<number>(0);
   const lastAlarmPlayedRef = useRef<number>(0);
+  const heldBarcodeRef = useRef<string | null>(null);
+  const lastSeenHeldAtRef = useRef<number>(0);
 
   const [flashActive, setFlashActive] = useState(false);
   const [cooldownActive, setCooldownActive] = useState(false);
+  const [isHoldingSameBarcode, setIsHoldingSameBarcode] = useState(false);
   const [cameraStarted, setCameraStarted] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [needsUserGesture, setNeedsUserGesture] = useState(false);
@@ -168,14 +172,22 @@ export default function ScannerView({
   }, []);
 
   const triggerScan = useCallback(
-    (data: string) => {
+    (data: string, options?: { bypassHoldLock?: boolean }) => {
       const cleaned = data.trim();
       if (!cleaned) return;
       const now = Date.now();
-      if (now - lastScannedTime.current < DEBOUNCE_MS) {
+      if (
+        !options?.bypassHoldLock &&
+        now - lastScannedTime.current < DIFFERENT_BARCODE_DEBOUNCE_MS
+      ) {
         return;
       }
       lastScannedTime.current = now;
+      if (!options?.bypassHoldLock) {
+        heldBarcodeRef.current = cleaned;
+        lastSeenHeldAtRef.current = now;
+        setIsHoldingSameBarcode(false);
+      }
       setScanHint(null);
 
       if (onWakeScanner) {
@@ -189,7 +201,7 @@ export default function ScannerView({
       }, 220);
       setTimeout(() => {
         if (isMountedRef.current) setCooldownActive(false);
-      }, DEBOUNCE_MS);
+      }, DIFFERENT_BARCODE_DEBOUNCE_MS);
 
       playSuccessBeep();
       onScanRef.current(cleaned);
@@ -199,6 +211,8 @@ export default function ScannerView({
 
   const stopCamera = useCallback(() => {
     startRequestIdRef.current += 1;
+    heldBarcodeRef.current = null;
+    lastSeenHeldAtRef.current = 0;
     const stream = streamRef.current;
     if (stream) {
       stream.getTracks().forEach((track) => {
@@ -223,6 +237,7 @@ export default function ScannerView({
       setTorchSupported(false);
       setTorchOn(false);
       setScanHint(null);
+      setIsHoldingSameBarcode(false);
     }
   }, []);
 
@@ -382,7 +397,7 @@ export default function ScannerView({
           const hits = await detector.detect(bitmap);
           const match = hits.find((h) => Boolean(h?.rawValue?.trim()));
           if (match?.rawValue) {
-            triggerScan(match.rawValue);
+            triggerScan(match.rawValue, { bypassHoldLock: true });
             return;
           }
         } finally {
@@ -497,7 +512,20 @@ export default function ScannerView({
           const hits = await detector.detect(scanCanvas);
           const match = hits?.find((h) => Boolean(h?.rawValue?.trim()));
           if (match?.rawValue && !cancelled) {
-            triggerScan(match.rawValue);
+            const cleaned = match.rawValue.trim();
+            if (heldBarcodeRef.current === cleaned) {
+              lastSeenHeldAtRef.current = Date.now();
+              setScanHint(null);
+              setIsHoldingSameBarcode(true);
+            } else {
+              triggerScan(cleaned);
+            }
+          } else if (
+            heldBarcodeRef.current &&
+            Date.now() - lastSeenHeldAtRef.current >= MOVE_AWAY_RELEASE_MS
+          ) {
+            heldBarcodeRef.current = null;
+            setIsHoldingSameBarcode(false);
           }
         } catch {
           // Ignore single-frame decode errors
@@ -571,7 +599,9 @@ export default function ScannerView({
       // Low-light / Unreadable barcode helpful guidance
       const idleSinceMs =
         now - Math.max(cameraStartedAtRef.current, lastScannedTime.current);
-      if (analysis.meanLuma < 52) {
+      if (heldBarcodeRef.current) {
+        setScanHint(null);
+      } else if (analysis.meanLuma < 52) {
         setScanHint({
           kind: 'low_light',
           text: 'Low light — move to brighter light or turn on flash',
@@ -652,7 +682,7 @@ export default function ScannerView({
 
   const handleManualSubmit = () => {
     if (!manualBarcode.trim()) return;
-    triggerScan(manualBarcode.trim());
+    triggerScan(manualBarcode.trim(), { bypassHoldLock: true });
     setManualBarcode('');
   };
 
@@ -826,12 +856,14 @@ export default function ScannerView({
               <Text
                 style={[
                   styles.liveHudText,
-                  scanHint && styles.liveHudTextWarn,
+                  scanHint && !isHoldingSameBarcode && styles.liveHudTextWarn,
                 ]}
                 numberOfLines={2}
               >
                 {cooldownActive
                   ? resolvedCooldownLabel
+                  : isHoldingSameBarcode
+                  ? 'Already scanned · move away or scan next item'
                   : scanHint
                   ? scanHint.text
                   : resolvedHudPrompt}

@@ -25,7 +25,11 @@ import ScannerView from '../components/ScannerView';
 import ProductThumb from '../components/ProductThumb';
 import { useCartStore } from '../store/useCartStore';
 import { CartWatchEvent } from '../utils/cartWatchCv';
-import { playScanErrorTone, unlockScannerAudio } from '../utils/scannerAudio';
+import {
+  playScanErrorTone,
+  playSuccessBeep,
+  unlockScannerAudio,
+} from '../utils/scannerAudio';
 import {
   STORE_CATEGORIES,
   CATALOG_BY_BARCODE,
@@ -81,6 +85,9 @@ export default function ShopScreen() {
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
+    barcode?: string;
+    itemName?: string;
+    itemPrice?: number;
   } | null>(null);
   const [lastScannedProduct, setLastScannedProduct] = useState<{
     barcode: string;
@@ -163,7 +170,12 @@ export default function ShopScreen() {
           : '';
       setScanBanner({
         type: 'success',
-        text: `Added ${added?.name ?? clean} · ₹${added?.storePrice ?? ''}${priceHint}`,
+        barcode: added?.barcode || clean,
+        itemName: added?.name ?? clean,
+        itemPrice: added?.storePrice,
+        text: `Added ${added?.name ?? clean} · ₹${added?.storePrice ?? ''}${
+          added && added.quantity > 1 ? ` (Qty ${added.quantity})` : ''
+        }${priceHint}`,
       });
     } else {
       playScanErrorTone();
@@ -364,10 +376,49 @@ export default function ShopScreen() {
                 styles.scanToastText,
                 scanBanner.type === 'error' && { color: COLORS.danger },
               ]}
-              numberOfLines={1}
+              numberOfLines={2}
             >
               {scanBanner.text}
             </Text>
+            {scanBanner.type === 'success' && scanBanner.barcode ? (
+              <View style={styles.toastActionsRow}>
+                <TouchableOpacity
+                  style={styles.toastPlusBtn}
+                  onPress={() => {
+                    const code = scanBanner.barcode!;
+                    incrementItem(code, activeCartSlot);
+                    playSuccessBeep();
+                    const state = useCartStore.getState();
+                    const list =
+                      activeCartSlot === 1
+                        ? state.items
+                        : state.familySecondaryItems;
+                    const updated = list.find((i) => i.barcode === code);
+                    if (updated) {
+                      setScanBanner({
+                        ...scanBanner,
+                        text: `${updated.name} · Qty ${updated.quantity} (₹${
+                          updated.storePrice * updated.quantity
+                        })`,
+                      });
+                    }
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.toastPlusText}>+1</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.toastUndoBtn}
+                  onPress={() => {
+                    decrementItem(scanBanner.barcode!, activeCartSlot);
+                    setScanBanner(null);
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.toastUndoText}>Undo</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
             <TouchableOpacity
               style={styles.noticeDismiss}
               onPress={() => setScanBanner(null)}
@@ -859,6 +910,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.xs,
     backgroundColor: COLORS.discountBg,
     paddingLeft: SPACING.page,
     paddingRight: SPACING.xs,
@@ -871,6 +923,37 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontSize: TYPOGRAPHY.captionSize,
     fontWeight: TYPOGRAPHY.weightRegular,
     color: COLORS.discountText,
+  },
+  toastActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  toastPlusBtn: {
+    backgroundColor: COLORS.accent,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 5,
+    borderRadius: RADIUS.card,
+  },
+  toastPlusText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.white,
+  },
+  toastUndoBtn: {
+    backgroundColor: COLORS.background,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 5,
+    borderRadius: RADIUS.card,
+    borderWidth: 1,
+    borderColor: COLORS.divider,
+  },
+  toastUndoText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.danger,
   },
   familyStrip: {
     flexDirection: 'row',
