@@ -220,7 +220,8 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             package_color_name TEXT NOT NULL,
             is_quick_test BOOLEAN NOT NULL DEFAULT FALSE,
             is_high_value_audit BOOLEAN NOT NULL DEFAULT FALSE,
-            image_url TEXT
+            image_url TEXT,
+            price_source TEXT NOT NULL DEFAULT 'ESTIMATED'
           )
         `,
         sql`
@@ -332,6 +333,7 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS store_gstin TEXT`,
         sql`ALTER TABLE stores ADD COLUMN IF NOT EXISTS gstin TEXT`,
         sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT`,
+        sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS price_source TEXT NOT NULL DEFAULT 'ESTIMATED'`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_by_staff_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS requires_counter_checkout BOOLEAN NOT NULL DEFAULT FALSE`,
@@ -398,11 +400,11 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
               INSERT INTO products (
                 barcode, name, brand, unit, category, mrp, store_price, weight_grams,
                 emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
-                package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url
+                package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url, price_source
               ) VALUES (
                 ${p.barcode}, ${p.name}, ${p.brand}, ${p.unit}, ${p.category}, ${p.mrp}, ${p.storePrice}, ${p.weightGrams},
                 ${p.emoji}, ${p.bgColor}, ${p.accentColor}, ${p.aisle}, ${p.gstPercent}, ${p.offerType || 'NONE'}, ${p.offerTag || null},
-                ${p.packageColorHex}, ${p.packageColorName}, ${Boolean(p.isQuickTest)}, ${Boolean(p.isHighValueAudit)}, ${p.imageUrl || null}
+                ${p.packageColorHex}, ${p.packageColorName}, ${Boolean(p.isQuickTest)}, ${Boolean(p.isHighValueAudit)}, ${p.imageUrl || null}, ${p.priceSource || 'ESTIMATED'}
               )
               ON CONFLICT (barcode) DO NOTHING
             `
@@ -597,6 +599,7 @@ function mapRowToProduct(r: any): BackendCatalogItem {
     isQuickTest: Boolean(r.is_quick_test),
     isHighValueAudit: Boolean(r.is_high_value_audit),
     imageUrl: r.image_url || undefined,
+    priceSource: (r.price_source as any) || 'ESTIMATED',
   };
 }
 
@@ -695,7 +698,7 @@ export async function dbBulkUpsertProducts(
             INSERT INTO products (
               barcode, name, brand, unit, category, mrp, store_price, weight_grams,
               emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
-              package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url
+              package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url, price_source
             ) VALUES (
               ${product.barcode}, ${product.name}, ${product.brand}, ${product.unit}, ${product.category},
               ${product.mrp}, ${product.storePrice}, ${product.weightGrams},
@@ -703,15 +706,28 @@ export async function dbBulkUpsertProducts(
               ${product.aisle || 'Aisle 01'}, ${product.gstPercent ?? 12},
               ${product.offerType || 'NONE'}, ${product.offerTag || null},
               ${product.packageColorHex || '#10B981'}, ${product.packageColorName || 'Standard Pack'},
-              ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}, ${product.imageUrl || null}
+              ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}, ${product.imageUrl || null}, ${product.priceSource || 'ESTIMATED'}
             )
             ON CONFLICT (barcode) DO UPDATE SET
               name = EXCLUDED.name,
               brand = EXCLUDED.brand,
               unit = EXCLUDED.unit,
               category = EXCLUDED.category,
-              mrp = EXCLUDED.mrp,
-              store_price = EXCLUDED.store_price,
+              mrp = CASE
+                WHEN products.price_source = 'STORE_POS' AND EXCLUDED.price_source <> 'STORE_POS' THEN products.mrp
+                WHEN products.price_source IN ('OPEN_PRICES_INR', 'LIVE_SHOPPING_INR') AND EXCLUDED.price_source = 'ESTIMATED' THEN products.mrp
+                ELSE EXCLUDED.mrp
+              END,
+              store_price = CASE
+                WHEN products.price_source = 'STORE_POS' AND EXCLUDED.price_source <> 'STORE_POS' THEN products.store_price
+                WHEN products.price_source IN ('OPEN_PRICES_INR', 'LIVE_SHOPPING_INR') AND EXCLUDED.price_source = 'ESTIMATED' THEN products.store_price
+                ELSE EXCLUDED.store_price
+              END,
+              price_source = CASE
+                WHEN products.price_source = 'STORE_POS' AND EXCLUDED.price_source <> 'STORE_POS' THEN products.price_source
+                WHEN products.price_source IN ('OPEN_PRICES_INR', 'LIVE_SHOPPING_INR') AND EXCLUDED.price_source = 'ESTIMATED' THEN products.price_source
+                ELSE EXCLUDED.price_source
+              END,
               weight_grams = EXCLUDED.weight_grams,
               aisle = EXCLUDED.aisle,
               gst_percent = EXCLUDED.gst_percent,
@@ -763,7 +779,7 @@ export async function dbUpsertProduct(
       INSERT INTO products (
         barcode, name, brand, unit, category, mrp, store_price, weight_grams,
         emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
-        package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url
+        package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url, price_source
       ) VALUES (
         ${product.barcode}, ${product.name}, ${product.brand}, ${product.unit}, ${product.category},
         ${product.mrp}, ${product.storePrice}, ${product.weightGrams},
@@ -771,15 +787,28 @@ export async function dbUpsertProduct(
         ${product.aisle || 'Aisle 01'}, ${product.gstPercent ?? 12},
         ${product.offerType || 'NONE'}, ${product.offerTag || null},
         ${product.packageColorHex || '#10B981'}, ${product.packageColorName || 'Standard Pack'},
-        ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}, ${product.imageUrl || null}
+        ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}, ${product.imageUrl || null}, ${product.priceSource || 'ESTIMATED'}
       )
       ON CONFLICT (barcode) DO UPDATE SET
         name = EXCLUDED.name,
         brand = EXCLUDED.brand,
         unit = EXCLUDED.unit,
         category = EXCLUDED.category,
-        mrp = EXCLUDED.mrp,
-        store_price = EXCLUDED.store_price,
+        mrp = CASE
+          WHEN products.price_source = 'STORE_POS' AND EXCLUDED.price_source <> 'STORE_POS' THEN products.mrp
+          WHEN products.price_source IN ('OPEN_PRICES_INR', 'LIVE_SHOPPING_INR') AND EXCLUDED.price_source = 'ESTIMATED' THEN products.mrp
+          ELSE EXCLUDED.mrp
+        END,
+        store_price = CASE
+          WHEN products.price_source = 'STORE_POS' AND EXCLUDED.price_source <> 'STORE_POS' THEN products.store_price
+          WHEN products.price_source IN ('OPEN_PRICES_INR', 'LIVE_SHOPPING_INR') AND EXCLUDED.price_source = 'ESTIMATED' THEN products.store_price
+          ELSE EXCLUDED.store_price
+        END,
+        price_source = CASE
+          WHEN products.price_source = 'STORE_POS' AND EXCLUDED.price_source <> 'STORE_POS' THEN products.price_source
+          WHEN products.price_source IN ('OPEN_PRICES_INR', 'LIVE_SHOPPING_INR') AND EXCLUDED.price_source = 'ESTIMATED' THEN products.price_source
+          ELSE EXCLUDED.price_source
+        END,
         weight_grams = EXCLUDED.weight_grams,
         aisle = EXCLUDED.aisle,
         gst_percent = EXCLUDED.gst_percent,

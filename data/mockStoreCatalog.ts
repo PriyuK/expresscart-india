@@ -1,5 +1,11 @@
 export type OfferType = 'NONE' | 'BOGO' | 'BUY_2_EXTRA_10_OFF' | 'BUY_3_GET_15_OFF';
 
+export type PriceSource =
+  | 'STORE_POS'
+  | 'OPEN_PRICES_INR'
+  | 'LIVE_SHOPPING_INR'
+  | 'ESTIMATED';
+
 export interface CatalogItem {
   barcode: string;
   name: string;
@@ -23,6 +29,7 @@ export interface CatalogItem {
   packageColorName: string;
   isHighValueAudit?: boolean;
   imageUrl?: string;
+  priceSource?: PriceSource;
 }
 
 export interface StoreBranch {

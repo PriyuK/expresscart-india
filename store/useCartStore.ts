@@ -5,6 +5,7 @@ import {
   CATALOG_BY_BARCODE,
   CatalogItem,
   OfferType,
+  PriceSource,
   PILOT_STORE_BRANCHES,
   STORE_CATALOG,
   StoreBranch,
@@ -85,6 +86,7 @@ export interface CartItem {
   addedBy?: string;
   dropVerifiedAt?: string;
   imageUrl?: string;
+  priceSource?: PriceSource;
 }
 
 export interface ExitPassPayload {
@@ -362,6 +364,7 @@ function buildCartItemFromCatalog(
     addedBy,
     dropVerifiedAt: new Date().toLocaleTimeString(),
     imageUrl: catalogItem.imageUrl,
+    priceSource: catalogItem.priceSource,
     quantity,
   };
 }
@@ -995,19 +998,24 @@ export const useCartStore = create<CartState>()(
           return { ok: false, error: 'Invalid barcode.' };
         }
 
-        if (get().addItemByBarcode(cleanCode)) {
-          const added = get().lastScannedItem;
+        const state = get();
+        const cachedItem = state.catalogCache.find((p) => p.barcode === cleanCode);
+        const hasVerifiedCachedPrice =
+          Boolean(cachedItem?.priceSource) &&
+          cachedItem?.priceSource !== 'ESTIMATED';
+
+        if (hasVerifiedCachedPrice && get().addItemByBarcode(cleanCode)) {
           return {
             ok: true,
-            product:
-              get().catalogCache.find((p) => p.barcode === cleanCode) ||
-              (added as unknown as CatalogItem),
-            source: 'LOCAL_CACHE',
+            product: cachedItem,
+            source: cachedItem?.priceSource || 'LOCAL_CACHE',
           };
         }
 
-        const state = get();
         if (state.isOfflineDeadZone) {
+          if (get().addItemByBarcode(cleanCode)) {
+            return { ok: true, product: cachedItem, source: 'LOCAL_CACHE' };
+          }
           return {
             ok: false,
             error: `Offline — barcode ${cleanCode} is not in local store cache.`,
@@ -1027,6 +1035,13 @@ export const useCartStore = create<CartState>()(
         });
 
         if (!res.ok || !res.data?.ok || !res.data.product) {
+          if (cachedItem && get().addItemByBarcode(cleanCode)) {
+            return {
+              ok: true,
+              product: cachedItem,
+              source: cachedItem.priceSource || 'LOCAL_CACHE',
+            };
+          }
           return {
             ok: false,
             error:
@@ -1049,7 +1064,7 @@ export const useCartStore = create<CartState>()(
         return {
           ok: true,
           product: liveProduct,
-          source: res.data.source || 'OPEN_FACTS_LIVE',
+          source: res.data.source || liveProduct.priceSource || 'OPEN_FACTS_LIVE',
         };
       },
 

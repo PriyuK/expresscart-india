@@ -14,6 +14,7 @@ import {
 import {
   fetchRealIndiaHypermarketCatalog,
   lookupRealBarcodeLive,
+  fetchLiveInrPriceForProduct,
   IndiaCatalogSyncBatch,
 } from '../lib/openSourceCatalog';
 import { requireStaffSession } from '../lib/auth';
@@ -80,6 +81,7 @@ function normalizeCatalogProduct(product: any): BackendCatalogItem | null {
       typeof product.imageUrl === 'string' && product.imageUrl.trim()
         ? product.imageUrl.trim()
         : undefined,
+    priceSource: product.priceSource || 'STORE_POS',
   };
 }
 
@@ -139,6 +141,7 @@ export default async function handler(req: any, res: any) {
         'essentials',
         'groceries',
         'personal_household',
+        'open_prices_inr',
         'all',
       ]);
       const resolvedBatch: IndiaCatalogSyncBatch = validBatches.has(batch)
@@ -307,15 +310,38 @@ export default async function handler(req: any, res: any) {
 
   const { store, lat, lng, barcode } = req.query || {};
 
-  // Live single-barcode resolution (Store DB first -> Open Food/Beauty/Products Facts live)
+  // Live single-barcode resolution (Store DB -> Live INR Price Refresh if ESTIMATED -> Open Facts + Live INR Price)
   if (barcode !== undefined && String(barcode).trim() !== '') {
     const cleanBarcode = String(barcode).trim();
     const existing = await dbGetProductByBarcode(cleanBarcode);
     if (existing) {
+      if (!existing.priceSource || existing.priceSource === 'ESTIMATED') {
+        const refreshedPrice = await fetchLiveInrPriceForProduct({
+          barcode: existing.barcode,
+          name: existing.name,
+          brand: existing.brand,
+          unit: existing.unit,
+        });
+        if (refreshedPrice) {
+          const upgraded = await dbUpsertProduct({
+            ...existing,
+            mrp: refreshedPrice.mrp,
+            storePrice: refreshedPrice.storePrice,
+            priceSource: refreshedPrice.priceSource,
+            isHighValueAudit: refreshedPrice.storePrice >= 300,
+          });
+          return res.status(200).json({
+            ok: true,
+            found: true,
+            source: refreshedPrice.priceSource,
+            product: upgraded,
+          });
+        }
+      }
       return res.status(200).json({
         ok: true,
         found: true,
-        source: 'STORE_DB',
+        source: existing.priceSource || 'STORE_DB',
         product: existing,
       });
     }
@@ -390,6 +416,11 @@ export default async function handler(req: any, res: any) {
     ok: true,
     dbSource: source,
     syncedAt: new Date().toISOString(),
+    livePricingCapabilities: {
+      openPricesInr: true,
+      googleShoppingInr: Boolean(process.env.SERPER_API_KEY || process.env.SERPAPI_KEY),
+      storePosApi: Boolean(process.env.STORE_POS_API_URL),
+    },
     store: matchedStore,
     matchedDistanceKm,
     allStores: allStoresWithDistance,

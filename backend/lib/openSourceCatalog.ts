@@ -1,9 +1,10 @@
-import { BackendCatalogItem } from '../db/seedData';
+import { BackendCatalogItem, PriceSource } from '../db/seedData';
 
 export type IndiaCatalogSyncBatch =
   | 'essentials'
   | 'groceries'
   | 'personal_household'
+  | 'open_prices_inr'
   | 'all';
 
 type OpenFactsSourceKind = 'food' | 'beauty' | 'products';
@@ -313,56 +314,85 @@ function stableHash(input: string): number {
 function estimateIndianRetailPrice(
   category: string,
   weightGrams: number,
-  barcode: string
+  barcode: string,
+  productName = ''
 ): { mrp: number; storePrice: number } {
   const hash = stableHash(barcode);
+  const lower = productName.toLowerCase();
   let ratePer100g = 24;
-  switch (category) {
-    case 'Personal Care & Beauty':
-      ratePer100g = 68;
-      break;
-    case 'Health & Wellness':
-      ratePer100g = 95;
-      break;
-    case 'Home & General':
-      ratePer100g = 52;
-      break;
-    case 'Household & Cleaning':
-      ratePer100g = 30;
-      break;
-    case 'Biscuits & Snacks':
-      ratePer100g = 32;
-      break;
-    case 'Instant Food':
-      ratePer100g = 36;
-      break;
-    case 'Cooking Essentials':
-      ratePer100g = 28;
-      break;
-    case 'Dairy & Bakery':
-      ratePer100g = 26;
-      break;
-    case 'Beverages':
-      ratePer100g = 18;
-      break;
-    default:
-      ratePer100g = 22;
-      break;
+
+  if (
+    lower.includes('water') ||
+    lower.includes('bisleri') ||
+    lower.includes('kinley') ||
+    lower.includes('aquafina') ||
+    /\bsalt\b/.test(lower)
+  ) {
+    ratePer100g = 2.6;
+  } else if (
+    lower.includes('atta') ||
+    lower.includes('flour') ||
+    lower.includes('rice') ||
+    lower.includes('sugar') ||
+    /\bmilk\b/.test(lower)
+  ) {
+    ratePer100g = 6.2;
+  } else {
+    switch (category) {
+      case 'Personal Care & Beauty':
+        ratePer100g = 62;
+        break;
+      case 'Health & Wellness':
+        ratePer100g = 85;
+        break;
+      case 'Home & General':
+        ratePer100g = 45;
+        break;
+      case 'Household & Cleaning':
+        ratePer100g = 26;
+        break;
+      case 'Biscuits & Snacks':
+        ratePer100g = 28;
+        break;
+      case 'Instant Food':
+        ratePer100g = 30;
+        break;
+      case 'Cooking Essentials':
+        ratePer100g = 22;
+        break;
+      case 'Dairy & Bakery':
+        ratePer100g = 20;
+        break;
+      case 'Beverages':
+        ratePer100g = 12;
+        break;
+      default:
+        ratePer100g = 18;
+        break;
+    }
   }
 
   const scaled = (weightGrams / 100) * ratePer100g;
-  const jitter = 0.9 + ((hash % 25) / 100);
+  const jitter = 0.92 + ((hash % 18) / 100);
   const rawMrp = Math.round(scaled * jitter);
   const mrp = Math.max(10, Math.min(2499, Math.round(rawMrp / 5) * 5 || rawMrp));
   const discountPct = 4 + (hash % 9); // 4% - 12% mart discount
-  const storePrice = Math.max(10, Math.min(mrp, Math.round(mrp * (1 - discountPct / 100))));
+  const storePrice = Math.max(
+    10,
+    Math.min(mrp, Math.round(mrp * (1 - discountPct / 100)))
+  );
   return { mrp, storePrice };
 }
 
 function mapOpenFactsProductToCatalogItem(
   raw: any,
   sourceKind: OpenFactsSourceKind,
-  idx: number
+  idx: number,
+  explicitPricing?: {
+    mrp: number;
+    storePrice: number;
+    priceSource: PriceSource;
+  }
 ): BackendCatalogItem | null {
   const barcode = String(raw?.code || '').replace(/\D/g, '').trim();
   const rawName = String(raw?.product_name || raw?.product_name_en || '').trim();
@@ -391,7 +421,12 @@ function mapOpenFactsProductToCatalogItem(
       ? `${(weightGrams / 1000).toFixed(weightGrams % 1000 === 0 ? 0 : 1)} kg`
       : `${weightGrams} g`);
 
-  const { mrp, storePrice } = estimateIndianRetailPrice(category, weightGrams, barcode);
+  const pricing =
+    explicitPricing || {
+      ...estimateIndianRetailPrice(category, weightGrams, barcode, rawName),
+      priceSource: 'ESTIMATED' as PriceSource,
+    };
+  const { mrp, storePrice, priceSource } = pricing;
   const palette = PALETTE[(stableHash(barcode) + idx) % PALETTE.length];
   const imageUrl =
     String(raw?.image_front_small_url || raw?.image_url || '').trim() || undefined;
@@ -418,6 +453,7 @@ function mapOpenFactsProductToCatalogItem(
     packageColorName: palette.pkgName,
     isHighValueAudit: storePrice >= 300,
     imageUrl,
+    priceSource,
   };
 }
 
@@ -504,14 +540,243 @@ async function runPacedRequests(
   return results;
 }
 
+function extractInrNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 0 && value < 50000 ? Math.round(value) : null;
+  }
+  const text = String(value || '').replace(/,/g, '');
+  if (!text) return null;
+  // Require INR sign/label if text contains mixed tokens, or plain decimal
+  const inrMatch =
+    text.match(/(?:₹|rs\.?|inr)\s*(\d+(?:\.\d+)?)/i) ||
+    text.match(/^(\d+(?:\.\d+)?)$/);
+  if (!inrMatch) return null;
+  const num = parseFloat(inrMatch[1]);
+  if (!Number.isFinite(num) || num <= 0 || num >= 50000) return null;
+  return Math.round(num);
+}
+
+/**
+ * Live zero-hardcode INR price resolution waterfall:
+ *   1. Partner Store POS API (STORE_POS_API_URL)
+ *   2. Open Prices India crowd-sourced receipt API (prices.openfoodfacts.org, currency=INR)
+ *   3. Google Shopping India live pricing via Serper.dev (SERPER_API_KEY) or SerpApi (SERPAPI_KEY)
+ */
+export async function fetchLiveInrPriceForProduct(params: {
+  barcode: string;
+  name: string;
+  brand?: string;
+  unit?: string;
+}): Promise<{ mrp: number; storePrice: number; priceSource: PriceSource } | null> {
+  const cleanBarcode = String(params.barcode || '').replace(/\D/g, '').trim();
+
+  // 1. Optional Store POS Live API
+  const storePosUrl = String(process.env.STORE_POS_API_URL || '').trim();
+  if (storePosUrl && cleanBarcode) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const sep = storePosUrl.includes('?') ? '&' : '?';
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+      };
+      if (process.env.STORE_POS_API_KEY) {
+        headers.Authorization = `Bearer ${process.env.STORE_POS_API_KEY}`;
+      }
+      const res = await fetch(
+        `${storePosUrl}${sep}barcode=${encodeURIComponent(cleanBarcode)}`,
+        { headers, signal: controller.signal }
+      );
+      if (res.ok) {
+        const data: any = await res.json();
+        const candidate = data?.product || data;
+        const pStore = extractInrNumber(
+          candidate?.storePrice ?? candidate?.price
+        );
+        const pMrp = extractInrNumber(candidate?.mrp) ?? pStore;
+        if (pStore && pMrp) {
+          return {
+            mrp: Math.max(pMrp, pStore),
+            storePrice: Math.min(pMrp, pStore),
+            priceSource: 'STORE_POS',
+          };
+        }
+      }
+    } catch {
+      // Fall through to Open Prices India
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. Live Open Prices India API (free, no key needed)
+  if (cleanBarcode) {
+    try {
+      const openPricesUrl = `https://prices.openfoodfacts.org/api/v1/prices?product_code=${encodeURIComponent(cleanBarcode)}&currency=INR&size=10`;
+      const opData = await fetchJsonWithRetry(openPricesUrl, 5000, 1);
+      const entries: any[] = Array.isArray(opData?.items) ? opData.items : [];
+      for (const entry of entries) {
+        const pPrice = extractInrNumber(entry?.price);
+        if (!pPrice) continue;
+        const pMrp = extractInrNumber(entry?.price_without_discount) ?? pPrice;
+        return {
+          mrp: Math.max(pMrp, pPrice),
+          storePrice: Math.min(pMrp, pPrice),
+          priceSource: 'OPEN_PRICES_INR',
+        };
+      }
+    } catch {
+      // Fall through to live Google Shopping India
+    }
+  }
+
+  // 3. Live Google Shopping India via Serper.dev or SerpApi (when key configured)
+  const cleanName = String(params.name || '').trim();
+  const cleanBrand =
+    params.brand && params.brand !== 'Retail Brand' ? params.brand.trim() : '';
+  const query = `${cleanBrand ? `${cleanBrand} ` : ''}${cleanName} ${params.unit || ''}`.trim();
+
+  const serperKey = String(process.env.SERPER_API_KEY || '').trim();
+  if (serperKey && query) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    try {
+      const res = await fetch('https://google.serper.dev/shopping', {
+        method: 'POST',
+        headers: {
+          'X-API-KEY': serperKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ q: query, gl: 'in', hl: 'en', num: 8 }),
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        const prices = (Array.isArray(data?.shopping) ? data.shopping : [])
+          .map((s: any) => extractInrNumber(s?.price))
+          .filter((n: number | null): n is number => n !== null && n >= 5)
+          .sort((a: number, b: number) => a - b);
+        if (prices.length > 0) {
+          const singlePackPrice = prices[Math.floor(prices.length / 4)];
+          return {
+            mrp: singlePackPrice,
+            storePrice: singlePackPrice,
+            priceSource: 'LIVE_SHOPPING_INR',
+          };
+        }
+      }
+    } catch {
+      // Ignore shopping API error
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const serpApiKey = String(process.env.SERPAPI_KEY || '').trim();
+  if (serpApiKey && query) {
+    try {
+      const url = `https://serpapi.com/search.json?engine=google_shopping&gl=in&hl=en&q=${encodeURIComponent(query)}&api_key=${encodeURIComponent(serpApiKey)}`;
+      const data = await fetchJsonWithRetry(url, 5500, 0);
+      const prices = (
+        Array.isArray(data?.shopping_results) ? data.shopping_results : []
+      )
+        .map(
+          (s: any) =>
+            extractInrNumber(s?.extracted_price) ?? extractInrNumber(s?.price)
+        )
+        .filter((n: number | null): n is number => n !== null && n >= 5)
+        .sort((a: number, b: number) => a - b);
+      if (prices.length > 0) {
+        const singlePackPrice = prices[Math.floor(prices.length / 4)];
+        return {
+          mrp: singlePackPrice,
+          storePrice: singlePackPrice,
+          priceSource: 'LIVE_SHOPPING_INR',
+        };
+      }
+    } catch {
+      // Ignore SerpApi error
+    }
+  }
+
+  return null;
+}
+
+async function fetchOpenPricesIndiaItems(
+  pages: number[]
+): Promise<BackendCatalogItem[]> {
+  const settled = await Promise.allSettled(
+    pages.map((page) =>
+      fetchJsonWithRetry(
+        `https://prices.openfoodfacts.org/api/v1/prices?currency=INR&size=100&page=${page}`,
+        9000,
+        1
+      )
+    )
+  );
+
+  const byBarcode = new Map<string, BackendCatalogItem>();
+  let idx = 0;
+
+  for (const outcome of settled) {
+    if (outcome.status !== 'fulfilled') continue;
+    const rows: any[] = Array.isArray(outcome.value?.items)
+      ? outcome.value.items
+      : [];
+
+    for (const row of rows) {
+      const pPrice = extractInrNumber(row?.price);
+      if (!pPrice) continue;
+      const pMrp = extractInrNumber(row?.price_without_discount) ?? pPrice;
+      const prod = row?.product || {};
+      const mapped = mapOpenFactsProductToCatalogItem(
+        {
+          code: row?.product_code || prod?.code,
+          product_name: prod?.product_name,
+          brands: prod?.brands,
+          quantity: prod?.quantity,
+          product_quantity: prod?.product_quantity,
+          categories_tags: prod?.categories_tags,
+          image_url: prod?.image_url,
+          image_front_small_url: prod?.image_url,
+        },
+        'food',
+        idx++,
+        {
+          mrp: Math.max(pMrp, pPrice),
+          storePrice: Math.min(pMrp, pPrice),
+          priceSource: 'OPEN_PRICES_INR',
+        }
+      );
+      if (!mapped) continue;
+
+      if (!byBarcode.has(mapped.barcode)) {
+        byBarcode.set(mapped.barcode, mapped);
+      }
+    }
+  }
+
+  return Array.from(byBarcode.values());
+}
+
 /**
  * Fetches real multi-category Indian retail products (Food, Staples, Dairy, Beverages,
  * Snacks, Personal Care, Household Cleaning, Health & Wellness, Home & General)
- * directly from Open Food Facts India, Open Beauty Facts India, and Open Products Facts India.
+ * directly from Open Food Facts India, Open Beauty Facts India, Open Products Facts India,
+ * and Open Prices India (live INR prices).
  */
 export async function fetchRealIndiaHypermarketCatalog(
   batch: IndiaCatalogSyncBatch = 'all'
 ): Promise<BackendCatalogItem[]> {
+  if (batch === 'open_prices_inr') {
+    const priced = await fetchOpenPricesIndiaItems([1, 2, 3, 4, 5, 6]);
+    if (priced.length === 0) {
+      throw new Error('Open Prices India returned 0 INR-priced items.');
+    }
+    return priced.slice(0, 500);
+  }
+
   const fields =
     'code,product_name,brands,quantity,product_quantity,categories_tags,image_front_small_url';
 
@@ -585,14 +850,18 @@ export async function fetchRealIndiaHypermarketCatalog(
     ];
   }
 
-  const responses = await runPacedRequests(
-    tasks,
-    batch === 'essentials' ? 3 : 2,
-    8500
-  );
+  const [responses, openPriced] = await Promise.all([
+    runPacedRequests(tasks, batch === 'essentials' ? 3 : 2, 8500),
+    batch === 'all' ? fetchOpenPricesIndiaItems([1, 2]).catch(() => []) : Promise.resolve([]),
+  ]);
 
   const byBarcode = new Map<string, BackendCatalogItem>();
   let idx = 0;
+
+  // Apply live INR-priced Open Prices items first
+  for (const item of openPriced) {
+    byBarcode.set(item.barcode, item);
+  }
 
   for (const response of responses) {
     const rawList: any[] = Array.isArray(response.data?.products)
@@ -604,7 +873,11 @@ export async function fetchRealIndiaHypermarketCatalog(
       if (!mapped) continue;
 
       const existing = byBarcode.get(mapped.barcode);
-      if (!existing || (!existing.imageUrl && mapped.imageUrl)) {
+      if (!existing) {
+        byBarcode.set(mapped.barcode, mapped);
+      } else if (existing.priceSource !== 'ESTIMATED' && !existing.imageUrl && mapped.imageUrl) {
+        byBarcode.set(mapped.barcode, { ...existing, imageUrl: mapped.imageUrl });
+      } else if (existing.priceSource === 'ESTIMATED' && !existing.imageUrl && mapped.imageUrl) {
         byBarcode.set(mapped.barcode, mapped);
       }
     }
@@ -617,13 +890,15 @@ export async function fetchRealIndiaHypermarketCatalog(
     );
   }
 
-  // Prioritize items with real product photos & Indian 890 EAN barcodes first
+  // Prioritize verified INR prices + real photos + Indian 890 EAN barcodes first
   allItems.sort((a, b) => {
     const scoreA =
+      (a.priceSource !== 'ESTIMATED' ? 8 : 0) +
       (a.imageUrl ? 4 : 0) +
       (a.barcode.startsWith('890') ? 2 : 0) +
       (a.brand !== 'Retail Brand' ? 1 : 0);
     const scoreB =
+      (b.priceSource !== 'ESTIMATED' ? 8 : 0) +
       (b.imageUrl ? 4 : 0) +
       (b.barcode.startsWith('890') ? 2 : 0) +
       (b.brand !== 'Retail Brand' ? 1 : 0);
@@ -635,7 +910,7 @@ export async function fetchRealIndiaHypermarketCatalog(
 
 /**
  * Looks up any physical EAN-13 / EAN-8 / UPC barcode live across Open Food Facts,
- * Open Beauty Facts, and Open Products Facts in parallel with dual-host fallback.
+ * Open Beauty Facts, and Open Products Facts in parallel, then resolves its live INR price.
  */
 export async function lookupRealBarcodeLive(
   barcode: string
@@ -674,6 +949,7 @@ export async function lookupRealBarcodeLive(
     }))
   );
 
+  let matchedItem: BackendCatalogItem | null = null;
   for (const outcome of settled) {
     if (outcome.status !== 'fulfilled') continue;
     const payload = outcome.value.data;
@@ -683,9 +959,33 @@ export async function lookupRealBarcodeLive(
         outcome.value.kind,
         0
       );
-      if (mapped) return mapped;
+      if (mapped) {
+        matchedItem = mapped;
+        break;
+      }
     }
   }
 
-  return null;
+  if (!matchedItem) {
+    return null;
+  }
+
+  const livePrice = await fetchLiveInrPriceForProduct({
+    barcode: matchedItem.barcode,
+    name: matchedItem.name,
+    brand: matchedItem.brand,
+    unit: matchedItem.unit,
+  });
+
+  if (livePrice) {
+    return {
+      ...matchedItem,
+      mrp: livePrice.mrp,
+      storePrice: livePrice.storePrice,
+      priceSource: livePrice.priceSource,
+      isHighValueAudit: livePrice.storePrice >= 300,
+    };
+  }
+
+  return matchedItem;
 }

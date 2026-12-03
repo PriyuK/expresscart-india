@@ -114,17 +114,27 @@ export default function ShopScreen() {
     unlockScannerAudio();
     setIsRollingSleep(false);
 
-    let ok = addItemByBarcode(clean);
-    let resolvedSource = 'LOCAL_CACHE';
+    const existingCached = useCartStore
+      .getState()
+      .catalogCache.find((p) => p.barcode === clean);
+    const hasVerifiedCachedPrice =
+      Boolean(existingCached?.priceSource) &&
+      existingCached?.priceSource !== 'ESTIMATED';
 
-    if (!ok) {
+    let ok = false;
+    let resolvedSource = existingCached?.priceSource || 'LOCAL_CACHE';
+
+    if (hasVerifiedCachedPrice) {
+      ok = addItemByBarcode(clean);
+    } else {
       setScanBanner({
         type: 'success',
-        text: `Checking store & Indian barcode registry for ${clean}...`,
+        text: `Checking live product & price APIs for ${clean}...`,
       });
       const liveRes = await lookupAndAddBarcodeLive(clean);
       ok = liveRes.ok;
-      resolvedSource = liveRes.source || 'OPEN_FACTS_LIVE';
+      resolvedSource =
+        liveRes.product?.priceSource || liveRes.source || 'OPEN_FACTS_LIVE';
     }
 
     if (ok) {
@@ -143,11 +153,17 @@ export default function ShopScreen() {
           scannedAt: Date.now(),
         });
       }
+      const priceHint =
+        resolvedSource === 'ESTIMATED'
+          ? ' (est. price)'
+          : resolvedSource === 'OPEN_PRICES_INR' ||
+            resolvedSource === 'LIVE_SHOPPING_INR' ||
+            resolvedSource === 'STORE_POS'
+          ? ' (live price)'
+          : '';
       setScanBanner({
         type: 'success',
-        text: `Added ${added?.name ?? clean} · ₹${added?.storePrice ?? ''}${
-          resolvedSource === 'OPEN_FACTS_LIVE' ? ' (live registry)' : ''
-        }`,
+        text: `Added ${added?.name ?? clean} · ₹${added?.storePrice ?? ''}${priceHint}`,
       });
     } else {
       playScanErrorTone();
@@ -534,7 +550,12 @@ export default function ShopScreen() {
                       <Text style={styles.itemName} numberOfLines={2}>
                         {item.name}
                       </Text>
-                      <Text style={styles.itemWeight}>{unit}</Text>
+                      <Text style={styles.itemWeight}>
+                        {unit}
+                        {(item.priceSource || catalogInfo?.priceSource) === 'ESTIMATED'
+                          ? ' · Est. price'
+                          : ''}
+                      </Text>
 
                       <View style={styles.itemPriceRow}>
                         <Text style={styles.itemPrice}>₹{lineTotal}</Text>
@@ -674,6 +695,7 @@ export default function ShopScreen() {
                       </Text>
                       <Text style={styles.itemWeight}>
                         {item.unit} · {item.aisle}
+                        {item.priceSource === 'ESTIMATED' ? ' · Est. price' : ''}
                       </Text>
 
                       <View style={styles.itemPriceRow}>
