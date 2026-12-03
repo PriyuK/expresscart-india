@@ -52,6 +52,7 @@ export default function AuthScreen() {
     loginWithFirebaseToken,
     loginWithMsg91Token,
     loginAsStaff,
+    deleteMyAccount,
     logoutUser,
   } = useCartStore();
 
@@ -75,6 +76,9 @@ export default function AuthScreen() {
   const [retryCountUsed, setRetryCountUsed] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteFeedback, setDeleteFeedback] = useState<string | null>(null);
 
   const isSignedIn = Boolean(userProfile?.isVerified && sessionToken);
   const usingMsg91Sms = isMsg91WidgetConfigured();
@@ -389,7 +393,22 @@ export default function AuthScreen() {
                   activeOpacity={0.7}
                 >
                   <Text style={styles.plainListLabel}>
-                    Terms & privacy policy
+                    Terms, privacy & refund policy
+                  </Text>
+                  <ChevronRight
+                    size={ICON.size}
+                    color={COLORS.textSecondary}
+                    strokeWidth={ICON.strokeWidth}
+                  />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.plainListRow, styles.plainListDivider]}
+                  onPress={() => router.push('/legal?tab=contact')}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.plainListLabel}>
+                    Contact & grievance desk
                   </Text>
                   <ChevronRight
                     size={ICON.size}
@@ -407,7 +426,75 @@ export default function AuthScreen() {
                     Sign out
                   </Text>
                 </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.plainListRow, styles.plainListDivider]}
+                  onPress={() => {
+                    setDeleteFeedback(null);
+                    setConfirmDeleteOpen((prev) => !prev);
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.plainListLabel, { color: COLORS.danger }]}>
+                    Delete my account & data
+                  </Text>
+                </TouchableOpacity>
               </View>
+
+              {confirmDeleteOpen && (
+                <View style={styles.deleteConfirmCard}>
+                  <Text style={styles.deleteConfirmTitle}>
+                    Permanently delete your account?
+                  </Text>
+                  <Text style={styles.deleteConfirmBody}>
+                    This removes your profile, mobile number, and OTP records
+                    under India’s DPDP Act 2023. Tax totals on past GST
+                    invoices remain anonymized as required by law.
+                  </Text>
+                  {deleteFeedback && (
+                    <Text style={styles.errorText}>{deleteFeedback}</Text>
+                  )}
+                  <View style={styles.deleteActionsRow}>
+                    <TouchableOpacity
+                      style={styles.deleteCancelBtn}
+                      disabled={deletingAccount}
+                      onPress={() => setConfirmDeleteOpen(false)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.deleteCancelText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.deleteConfirmBtn}
+                      disabled={deletingAccount}
+                      onPress={async () => {
+                        setDeleteFeedback(null);
+                        setDeletingAccount(true);
+                        const res = await deleteMyAccount();
+                        setDeletingAccount(false);
+                        if (!res.ok) {
+                          setDeleteFeedback(
+                            res.error || 'Could not delete account right now.'
+                          );
+                          return;
+                        }
+                        setConfirmDeleteOpen(false);
+                        setName('');
+                        setPhone('');
+                        setOtpSent(false);
+                        setOtpInput('');
+                        setStatusHint(
+                          'Your account and personal data have been permanently deleted.'
+                        );
+                      }}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.deleteConfirmBtnText}>
+                        {deletingAccount ? 'Deleting...' : 'Confirm delete'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
             </View>
           )
         ) : (
@@ -487,13 +574,20 @@ export default function AuthScreen() {
                         onPress={() => router.push('/legal?tab=terms')}
                       >
                         Terms & Conditions
-                      </Text>{' '}
-                      and{' '}
+                      </Text>
+                      ,{' '}
                       <Text
                         style={styles.consentLink}
                         onPress={() => router.push('/legal?tab=privacy')}
                       >
                         Privacy Policy
+                      </Text>
+                      , and{' '}
+                      <Text
+                        style={styles.consentLink}
+                        onPress={() => router.push('/legal?tab=refunds')}
+                      >
+                        Refund Policy
                       </Text>{' '}
                       (incl. exit gate verification).
                     </Text>
@@ -614,13 +708,20 @@ export default function AuthScreen() {
                         onPress={() => router.push('/legal?tab=terms')}
                       >
                         Terms & Conditions
-                      </Text>{' '}
-                      and{' '}
+                      </Text>
+                      ,{' '}
                       <Text
                         style={styles.consentLink}
                         onPress={() => router.push('/legal?tab=privacy')}
                       >
                         Privacy Policy
+                      </Text>
+                      , and{' '}
+                      <Text
+                        style={styles.consentLink}
+                        onPress={() => router.push('/legal?tab=refunds')}
+                      >
+                        Refund Policy
                       </Text>{' '}
                       (incl. exit gate verification).
                     </Text>
@@ -988,5 +1089,60 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   consentLink: {
     color: COLORS.accent,
     fontWeight: TYPOGRAPHY.weightSemibold,
+  },
+  deleteConfirmCard: {
+    marginTop: SPACING.page,
+    backgroundColor: COLORS.dangerBg,
+    borderRadius: RADIUS.card,
+    padding: SPACING.page,
+    gap: SPACING.sm,
+  },
+  deleteConfirmTitle: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.bodySize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.danger,
+  },
+  deleteConfirmBody: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightRegular,
+    color: COLORS.textSecondary,
+    lineHeight: 18,
+  },
+  deleteActionsRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    marginTop: SPACING.xs,
+  },
+  deleteCancelBtn: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: RADIUS.card,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.divider,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteCancelText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.textPrimary,
+  },
+  deleteConfirmBtn: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: RADIUS.card,
+    backgroundColor: COLORS.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteConfirmBtnText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.white,
   },
 });

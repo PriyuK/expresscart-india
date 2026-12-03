@@ -31,7 +31,11 @@ export interface UserProfile {
   trustScore: number;
   walletBalance: number;
   verifiedAt?: string;
+  legalAcceptedAt?: string;
+  legalPolicyVersion?: string;
 }
+
+export const CURRENT_LEGAL_POLICY_VERSION = '2.0';
 
 export interface SecurityFlag {
   id: string;
@@ -180,6 +184,7 @@ interface CartState {
     employeeId: string;
     staffPin: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  deleteMyAccount: () => Promise<{ ok: boolean; error?: string }>;
   logoutUser: () => void;
 
   // Store & Entrance Offline Sync State
@@ -360,11 +365,22 @@ export const useCartStore = create<CartState>()(
       toggleDarkMode: () => set((state) => ({ isDarkMode: !state.isDarkMode })),
       legalAccepted: true,
       legalAcceptedAt: undefined,
-      setLegalAccepted: (accepted: boolean) =>
+      setLegalAccepted: (accepted: boolean) => {
+        const nowIso = accepted ? new Date().toISOString() : undefined;
         set({
           legalAccepted: accepted,
-          legalAcceptedAt: accepted ? new Date().toISOString() : undefined,
-        }),
+          legalAcceptedAt: nowIso,
+        });
+        if (accepted && get().sessionToken) {
+          callAuthApi({
+            method: 'POST',
+            body: {
+              action: 'record-consent',
+              legalPolicyVersion: CURRENT_LEGAL_POLICY_VERSION,
+            },
+          });
+        }
+      },
       backendConnected: true,
       userProfile: null,
       sessionToken: null,
@@ -435,6 +451,8 @@ export const useCartStore = create<CartState>()(
             name: name.trim() || 'Express Shopper',
             phone: cleanPhone,
             otp: cleanOtp,
+            legalAcceptedAt: get().legalAcceptedAt || new Date().toISOString(),
+            legalPolicyVersion: CURRENT_LEGAL_POLICY_VERSION,
           },
         });
 
@@ -471,6 +489,8 @@ export const useCartStore = create<CartState>()(
             action: 'firebase-login',
             name: name.trim() || 'Express Shopper',
             idToken,
+            legalAcceptedAt: get().legalAcceptedAt || new Date().toISOString(),
+            legalPolicyVersion: CURRENT_LEGAL_POLICY_VERSION,
           },
         });
 
@@ -512,6 +532,8 @@ export const useCartStore = create<CartState>()(
             name: name.trim() || 'Express Shopper',
             phone,
             accessToken,
+            legalAcceptedAt: get().legalAcceptedAt || new Date().toISOString(),
+            legalPolicyVersion: CURRENT_LEGAL_POLICY_VERSION,
           },
         });
 
@@ -558,6 +580,8 @@ export const useCartStore = create<CartState>()(
             action: 'staff-login',
             employeeId: cleanEmp,
             staffPin: cleanPin,
+            legalAcceptedAt: get().legalAcceptedAt || new Date().toISOString(),
+            legalPolicyVersion: CURRENT_LEGAL_POLICY_VERSION,
           },
         });
 
@@ -574,6 +598,32 @@ export const useCartStore = create<CartState>()(
           sessionToken: res.data.sessionToken,
           isManager: Boolean(res.data.isManager),
           backendConnected: true,
+        });
+        return { ok: true };
+      },
+
+      deleteMyAccount: async () => {
+        const res = await callAuthApi<{ ok: boolean; deleted?: boolean }>({
+          method: 'POST',
+          body: { action: 'delete-account' },
+        });
+        if (!res.ok || !res.data?.ok) {
+          return {
+            ok: false,
+            error: res.error || 'Could not delete your account right now.',
+          };
+        }
+        setApiAuthToken(null);
+        set({
+          userProfile: null,
+          sessionToken: null,
+          isManager: false,
+          items: [],
+          familySecondaryItems: [],
+          familySession: null,
+          activeCartSlot: 1,
+          lastExitPass: null,
+          orderHistory: [],
         });
         return { ok: true };
       },

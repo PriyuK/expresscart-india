@@ -1,6 +1,7 @@
 import {
   dbGetUser,
   dbUpsertUser,
+  dbDeleteShopperAccount,
   dbSaveOtpChallenge,
   dbGetOtpChallenge,
   dbIncrementOtpAttempts,
@@ -78,7 +79,10 @@ export default async function handler(req: any, res: any) {
     staffPin,
     assignedStore,
     isManager,
+    legalAcceptedAt,
+    legalPolicyVersion,
   } = body;
+  const CURRENT_POLICY_VERSION = '2.0';
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
 
   if (action === 'msg91-login') {
@@ -175,6 +179,10 @@ export default async function handler(req: any, res: any) {
         trustScore: existing?.trustScore ?? 95,
         walletBalance: existing?.walletBalance ?? 0,
         verifiedAt: new Date().toISOString(),
+        legalAcceptedAt:
+          legalAcceptedAt || existing?.legalAcceptedAt || new Date().toISOString(),
+        legalPolicyVersion:
+          legalPolicyVersion || existing?.legalPolicyVersion || CURRENT_POLICY_VERSION,
       };
 
       const saved = await dbUpsertUser(profile);
@@ -295,6 +303,10 @@ export default async function handler(req: any, res: any) {
         trustScore: existing?.trustScore ?? 95,
         walletBalance: existing?.walletBalance ?? 0,
         verifiedAt: new Date().toISOString(),
+        legalAcceptedAt:
+          legalAcceptedAt || existing?.legalAcceptedAt || new Date().toISOString(),
+        legalPolicyVersion:
+          legalPolicyVersion || existing?.legalPolicyVersion || CURRENT_POLICY_VERSION,
       };
 
       const saved = await dbUpsertUser(profile);
@@ -428,6 +440,10 @@ export default async function handler(req: any, res: any) {
       trustScore: existing?.trustScore ?? 95,
       walletBalance: existing?.walletBalance ?? 0,
       verifiedAt: new Date().toISOString(),
+      legalAcceptedAt:
+        legalAcceptedAt || existing?.legalAcceptedAt || new Date().toISOString(),
+      legalPolicyVersion:
+        legalPolicyVersion || existing?.legalPolicyVersion || CURRENT_POLICY_VERSION,
     };
 
     const saved = await dbUpsertUser(profile);
@@ -481,6 +497,8 @@ export default async function handler(req: any, res: any) {
       trustScore: 100,
       walletBalance: 0,
       verifiedAt: new Date().toISOString(),
+      legalAcceptedAt: legalAcceptedAt || new Date().toISOString(),
+      legalPolicyVersion: legalPolicyVersion || CURRENT_POLICY_VERSION,
     };
 
     const saved = await dbUpsertUser(profile);
@@ -563,6 +581,48 @@ export default async function handler(req: any, res: any) {
     );
     const saved = await dbUpsertUser(user);
     return res.status(200).json({ ok: true, userProfile: saved });
+  }
+
+  if (action === 'record-consent') {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Authentication required to record consent.',
+      });
+    }
+    const existing = await dbGetUser(session.phone);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: 'Profile not found' });
+    }
+    existing.legalAcceptedAt = new Date().toISOString();
+    existing.legalPolicyVersion = String(
+      legalPolicyVersion || CURRENT_POLICY_VERSION
+    );
+    const saved = await dbUpsertUser(existing);
+    return res.status(200).json({ ok: true, userProfile: saved });
+  }
+
+  if (action === 'delete-account') {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Authentication required to delete your account.',
+      });
+    }
+    if (session.role === 'STORE_STAFF') {
+      return res.status(403).json({
+        ok: false,
+        error: 'Store staff accounts must be deactivated by your store manager.',
+      });
+    }
+    await dbDeleteShopperAccount(session.phone);
+    return res.status(200).json({
+      ok: true,
+      deleted: true,
+      message: 'Your account and personal data have been permanently deleted.',
+    });
   }
 
   if (action === 'topup-wallet') {

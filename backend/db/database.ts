@@ -46,6 +46,8 @@ export interface BackendUserProfile {
   trustScore: number;
   walletBalance: number;
   verifiedAt?: string;
+  legalAcceptedAt?: string;
+  legalPolicyVersion?: string;
 }
 
 export interface BackendFamilySession {
@@ -231,7 +233,9 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             aadhaar_last4 TEXT,
             trust_score INTEGER NOT NULL DEFAULT 95,
             wallet_balance INTEGER NOT NULL DEFAULT 0,
-            verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            legal_accepted_at TIMESTAMPTZ,
+            legal_policy_version TEXT
           )
         `,
         sql`
@@ -322,6 +326,8 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'SHOPPER'`,
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id TEXT`,
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS assigned_store TEXT`,
+        sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_accepted_at TIMESTAMPTZ`,
+        sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_policy_version TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS store_gstin TEXT`,
         sql`ALTER TABLE stores ADD COLUMN IF NOT EXISTS gstin TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_by_staff_id TEXT`,
@@ -842,6 +848,10 @@ export async function dbGetUser(phone: string): Promise<BackendUserProfile | nul
         trustScore: Number(r.trust_score),
         walletBalance: Number(r.wallet_balance),
         verifiedAt: new Date(r.verified_at).toISOString(),
+        legalAcceptedAt: r.legal_accepted_at
+          ? new Date(r.legal_accepted_at).toISOString()
+          : undefined,
+        legalPolicyVersion: r.legal_policy_version || undefined,
       };
     }
     return null;
@@ -857,7 +867,10 @@ export async function dbUpsertUser(user: BackendUserProfile): Promise<BackendUse
   if (pgReady) {
     const sql = getSql()!;
     await sql`
-      INSERT INTO users (phone, name, role, employee_id, assigned_store, is_verified, aadhaar_last4, trust_score, wallet_balance, verified_at)
+      INSERT INTO users (
+        phone, name, role, employee_id, assigned_store, is_verified, aadhaar_last4,
+        trust_score, wallet_balance, verified_at, legal_accepted_at, legal_policy_version
+      )
       VALUES (
         ${cleanPhone},
         ${user.name},
@@ -868,7 +881,9 @@ export async function dbUpsertUser(user: BackendUserProfile): Promise<BackendUse
         ${user.aadhaarLast4 || null},
         ${user.trustScore},
         ${user.walletBalance},
-        NOW()
+        NOW(),
+        ${user.legalAcceptedAt || null},
+        ${user.legalPolicyVersion || null}
       )
       ON CONFLICT (phone) DO UPDATE SET
         name = EXCLUDED.name,
@@ -878,13 +893,54 @@ export async function dbUpsertUser(user: BackendUserProfile): Promise<BackendUse
         is_verified = EXCLUDED.is_verified,
         aadhaar_last4 = COALESCE(EXCLUDED.aadhaar_last4, users.aadhaar_last4),
         trust_score = EXCLUDED.trust_score,
-        wallet_balance = EXCLUDED.wallet_balance
+        wallet_balance = EXCLUDED.wallet_balance,
+        legal_accepted_at = COALESCE(EXCLUDED.legal_accepted_at, users.legal_accepted_at),
+        legal_policy_version = COALESCE(EXCLUDED.legal_policy_version, users.legal_policy_version)
     `;
   }
   const local = loadLocalDb();
   local.usersByPhone[cleanPhone] = { ...user, role };
   saveLocalDb(local);
   return { ...user, role };
+}
+
+export async function dbDeleteShopperAccount(
+  phone: string
+): Promise<{ deleted: boolean }> {
+  const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+  if (cleanPhone.length !== 10) {
+    return { deleted: false };
+  }
+
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await Promise.all([
+      sql`DELETE FROM otp_challenges WHERE phone = ${cleanPhone}`,
+      sql`
+        UPDATE orders
+        SET customer_name = 'Deleted User', customer_phone = 'DELETED'
+        WHERE customer_phone = ${cleanPhone}
+      `,
+      sql`DELETE FROM users WHERE phone = ${cleanPhone} AND role = 'SHOPPER'`,
+    ]);
+  }
+
+  const local = loadLocalDb();
+  if (local.usersByPhone[cleanPhone]?.role !== 'STORE_STAFF') {
+    delete local.usersByPhone[cleanPhone];
+  }
+  if (local.otpChallengesByPhone?.[cleanPhone]) {
+    delete local.otpChallengesByPhone[cleanPhone];
+  }
+  Object.values(local.ordersById).forEach((order) => {
+    if (order.customerPhone === cleanPhone) {
+      order.customerName = 'Deleted User';
+      order.customerPhone = 'DELETED';
+    }
+  });
+  saveLocalDb(local);
+  return { deleted: true };
 }
 
 export async function dbGetFamilyRoom(pinCode: string): Promise<BackendFamilyRoom | null> {

@@ -671,7 +671,7 @@ export default function CheckoutScreen() {
         <Text style={[styles.billCaption, { textAlign: 'center' }]}>
           By checking out, you agree to exit gate verification rules ·{' '}
           <Text style={{ color: COLORS.accent, fontWeight: TYPOGRAPHY.weightSemibold }}>
-            Terms & Privacy
+            Terms, Privacy & Refund Policy
           </Text>
         </Text>
       </TouchableOpacity>

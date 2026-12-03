@@ -874,7 +874,9 @@ export default function LandingScreen() {
                   color={COLORS.text}
                   strokeWidth={ICON.strokeWidth}
                 />
-                <Text style={styles.menuItemLabel}>Terms & privacy</Text>
+                <Text style={styles.menuItemLabel}>
+                  Terms, privacy & refund policy
+                </Text>
                 <ChevronRight
                   size={ICON.size}
                   color={COLORS.textSecondary}
