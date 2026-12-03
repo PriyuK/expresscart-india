@@ -82,6 +82,8 @@ export default function ShopScreen() {
   const [activeTab, setActiveTab] = useState<'cart' | 'catalog'>('cart');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [visibleCatalogCount, setVisibleCatalogCount] = useState(30);
+  const [collapsedBarcodeInput, setCollapsedBarcodeInput] = useState('');
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -106,6 +108,24 @@ export default function ShopScreen() {
     }, 3000);
     return () => clearInterval(timer);
   }, [familySession?.isActive, familySession?.pinCode, isOfflineDeadZone, syncFamilyRoomWithBackend]);
+
+  useEffect(() => {
+    setVisibleCatalogCount(30);
+  }, [searchQuery, selectedCategory]);
+
+  useEffect(() => {
+    if (
+      !scanBanner ||
+      scanBanner.type !== 'success' ||
+      scanBanner.text.startsWith('Checking live')
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setScanBanner(null);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [scanBanner]);
 
   const catalogByBarcode = useMemo(() => {
     const map: Record<string, CatalogItem> = { ...CATALOG_BY_BARCODE };
@@ -251,6 +271,13 @@ export default function ShopScreen() {
     });
   }, [catalogCache, searchQuery, selectedCategory]);
 
+  const paginatedCatalog = useMemo(
+    () => filteredCatalog.slice(0, visibleCatalogCount),
+    [filteredCatalog, visibleCatalogCount]
+  );
+
+  const isCameraCollapsed = activeTab === 'catalog' || !isScanning;
+
   const cart1Count = items.reduce((sum, i) => sum + i.quantity, 0);
   const cart2Count = familySecondaryItems.reduce((sum, i) => sum + i.quantity, 0);
   const totalItemCount = cart1Count + cart2Count;
@@ -289,149 +316,89 @@ export default function ShopScreen() {
         </View>
       )}
 
-      {/* Top Viewfinder Section */}
-      <View style={styles.scannerSection}>
-        <ScannerView
-          onScan={handleBarcodeScan}
-          isScanning={isScanning}
-          isRollingSleep={isRollingSleep}
-          onWakeScanner={() => setIsRollingSleep(false)}
-          cartTotalPrice={totalPrice}
-          cartItemCount={totalItemCount}
-          enableCartWatch={true}
-          lastScannedProduct={lastScannedProduct}
-          onCartWatchEvent={handleCartWatchEvent}
-        />
+      {/* Top Viewfinder Section (auto-collapses on Browse or when paused) */}
+      {isCameraCollapsed ? (
+        <View style={styles.collapsedScannerBar}>
+          <TouchableOpacity
+            style={styles.openScannerChip}
+            onPress={() => {
+              setActiveTab('cart');
+              setIsScanning(true);
+            }}
+            activeOpacity={0.85}
+          >
+            <Camera
+              size={16}
+              color={COLORS.white}
+              strokeWidth={ICON.strokeWidth}
+            />
+            <Text style={styles.openScannerChipText}>Open scanner</Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={styles.cameraToggleBtn}
-          onPress={() => setIsScanning((prev) => !prev)}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel={isScanning ? 'Pause camera' : 'Resume camera'}
-        >
-          {isScanning ? (
+          <TextInput
+            style={styles.collapsedBarcodeInput}
+            value={collapsedBarcodeInput}
+            onChangeText={setCollapsedBarcodeInput}
+            placeholder="Type barcode..."
+            placeholderTextColor={COLORS.textSecondary}
+            onSubmitEditing={() => {
+              const code = collapsedBarcodeInput.trim();
+              if (!code) return;
+              setCollapsedBarcodeInput('');
+              void handleBarcodeScan(code);
+            }}
+            returnKeyType="done"
+          />
+
+          <TouchableOpacity
+            style={[
+              styles.collapsedAddBtn,
+              !collapsedBarcodeInput.trim() && { opacity: 0.4 },
+            ]}
+            disabled={!collapsedBarcodeInput.trim()}
+            onPress={() => {
+              const code = collapsedBarcodeInput.trim();
+              if (!code) return;
+              setCollapsedBarcodeInput('');
+              void handleBarcodeScan(code);
+            }}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.collapsedAddBtnText}>Add</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={styles.scannerSection}>
+          <ScannerView
+            onScan={handleBarcodeScan}
+            isScanning={isScanning}
+            isRollingSleep={isRollingSleep}
+            onWakeScanner={() => setIsRollingSleep(false)}
+            cartTotalPrice={totalPrice}
+            cartItemCount={totalItemCount}
+            enableCartWatch={true}
+            lastScannedProduct={lastScannedProduct}
+            onCartWatchEvent={handleCartWatchEvent}
+          />
+
+          <TouchableOpacity
+            style={styles.cameraToggleBtn}
+            onPress={() => setIsScanning(false)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Collapse camera"
+          >
             <CameraOff
               size={ICON.size}
               color={COLORS.textPrimary}
               strokeWidth={ICON.strokeWidth}
             />
-          ) : (
-            <Camera
-              size={ICON.size}
-              color={COLORS.accent}
-              strokeWidth={ICON.strokeWidth}
-            />
-          )}
-        </TouchableOpacity>
-      </View>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Main Content Area */}
       <View style={styles.cartSection}>
-        {unscannedDropAlert && (
-          <View style={styles.noticeBar}>
-            <Text style={styles.noticeBarText} numberOfLines={2}>
-              Item placed in cart? Scan its barcode to add it.
-            </Text>
-            <TouchableOpacity
-              style={styles.noticeDismiss}
-              onPress={() => resolveUnscannedDropAlert()}
-            >
-              <X
-                size={ICON.size}
-                color={COLORS.textSecondary}
-                strokeWidth={ICON.strokeWidth}
-              />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {duplicateFamilyAlert && (
-          <View style={styles.noticeBar}>
-            <Users
-              size={ICON.size}
-              color={COLORS.textSecondary}
-              strokeWidth={ICON.strokeWidth}
-            />
-            <Text style={styles.noticeBarText} numberOfLines={2}>
-              {duplicateFamilyAlert}
-            </Text>
-            <TouchableOpacity
-              style={styles.noticeDismiss}
-              onPress={clearDuplicateFamilyAlert}
-            >
-              <X
-                size={ICON.size}
-                color={COLORS.textSecondary}
-                strokeWidth={ICON.strokeWidth}
-              />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {scanBanner && (
-          <View style={styles.scanToast}>
-            <Text
-              style={[
-                styles.scanToastText,
-                scanBanner.type === 'error' && { color: COLORS.danger },
-              ]}
-              numberOfLines={2}
-            >
-              {scanBanner.text}
-            </Text>
-            {scanBanner.type === 'success' && scanBanner.barcode ? (
-              <View style={styles.toastActionsRow}>
-                <TouchableOpacity
-                  style={styles.toastPlusBtn}
-                  onPress={() => {
-                    const code = scanBanner.barcode!;
-                    incrementItem(code, activeCartSlot);
-                    playSuccessBeep();
-                    const state = useCartStore.getState();
-                    const list =
-                      activeCartSlot === 1
-                        ? state.items
-                        : state.familySecondaryItems;
-                    const updated = list.find((i) => i.barcode === code);
-                    if (updated) {
-                      setScanBanner({
-                        ...scanBanner,
-                        text: `${updated.name} · Qty ${updated.quantity} (₹${
-                          updated.storePrice * updated.quantity
-                        })`,
-                      });
-                    }
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.toastPlusText}>+1</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.toastUndoBtn}
-                  onPress={() => {
-                    decrementItem(scanBanner.barcode!, activeCartSlot);
-                    setScanBanner(null);
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.toastUndoText}>Undo</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-            <TouchableOpacity
-              style={styles.noticeDismiss}
-              onPress={() => setScanBanner(null)}
-            >
-              <X
-                size={ICON.size}
-                color={COLORS.textSecondary}
-                strokeWidth={ICON.strokeWidth}
-              />
-            </TouchableOpacity>
-          </View>
-        )}
-
         {familySession?.isActive && (
           <View style={styles.familyStrip}>
             <View style={styles.cartSlotTabs}>
@@ -563,9 +530,11 @@ export default function ShopScreen() {
             </View>
           ) : (
             <FlatList
+              style={styles.listFlex}
               data={activeSlotItems}
               keyExtractor={(item) => `${item.cartSlot || 1}-${item.barcode}`}
               contentContainerStyle={styles.cartListContent}
+              keyboardShouldPersistTaps="handled"
               renderItem={({ item }) => {
                 const catalogInfo = catalogByBarcode[item.barcode];
                 const unit =
@@ -721,9 +690,39 @@ export default function ShopScreen() {
             </View>
 
             <FlatList
-              data={filteredCatalog}
+              style={styles.listFlex}
+              data={paginatedCatalog}
               keyExtractor={(item) => item.barcode}
               contentContainerStyle={styles.cartListContent}
+              keyboardShouldPersistTaps="handled"
+              initialNumToRender={12}
+              maxToRenderPerBatch={15}
+              windowSize={5}
+              onEndReachedThreshold={0.4}
+              onEndReached={() => {
+                if (visibleCatalogCount < filteredCatalog.length) {
+                  setVisibleCatalogCount((c) =>
+                    Math.min(filteredCatalog.length, c + 30)
+                  );
+                }
+              }}
+              ListFooterComponent={
+                visibleCatalogCount < filteredCatalog.length ? (
+                  <TouchableOpacity
+                    style={styles.showMoreBtn}
+                    onPress={() =>
+                      setVisibleCatalogCount((c) =>
+                        Math.min(filteredCatalog.length, c + 40)
+                      )
+                    }
+                    activeOpacity={0.82}
+                  >
+                    <Text style={styles.showMoreBtnText}>
+                      Show more ({filteredCatalog.length - visibleCatalogCount} remaining)
+                    </Text>
+                  </TouchableOpacity>
+                ) : undefined
+              }
               renderItem={({ item }) => {
                 const qty = qtyByBarcode[item.barcode] || 0;
                 const unitSave = Math.max(0, item.mrp - item.storePrice);
@@ -810,6 +809,120 @@ export default function ShopScreen() {
           </View>
         )}
 
+        {/* Floating non-crushing notices above checkout footer */}
+        {(unscannedDropAlert || duplicateFamilyAlert || scanBanner) && (
+          <View style={styles.floatingNoticeStack} pointerEvents="box-none">
+            {unscannedDropAlert && (
+              <View style={styles.floatingNoticeCard}>
+                <Text style={styles.noticeBarText} numberOfLines={2}>
+                  Item placed in cart? Scan its barcode to add it.
+                </Text>
+                <TouchableOpacity
+                  style={styles.noticeDismiss}
+                  onPress={() => resolveUnscannedDropAlert()}
+                >
+                  <X
+                    size={ICON.size}
+                    color={COLORS.textSecondary}
+                    strokeWidth={ICON.strokeWidth}
+                  />
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {duplicateFamilyAlert && (
+              <View style={styles.floatingNoticeCard}>
+                <Users
+                  size={ICON.size}
+                  color={COLORS.textSecondary}
+                  strokeWidth={ICON.strokeWidth}
+                />
+                <Text style={styles.noticeBarText} numberOfLines={2}>
+                  {duplicateFamilyAlert}
+                </Text>
+                <TouchableOpacity
+                  style={styles.noticeDismiss}
+                  onPress={clearDuplicateFamilyAlert}
+                >
+                  <X
+                    size={ICON.size}
+                    color={COLORS.textSecondary}
+                    strokeWidth={ICON.strokeWidth}
+                  />
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {scanBanner && (
+              <View
+                style={[
+                  styles.floatingScanToast,
+                  scanBanner.type === 'error' && styles.floatingScanToastError,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.scanToastText,
+                    scanBanner.type === 'error' && { color: COLORS.danger },
+                  ]}
+                  numberOfLines={2}
+                >
+                  {scanBanner.text}
+                </Text>
+                {scanBanner.type === 'success' && scanBanner.barcode ? (
+                  <View style={styles.toastActionsRow}>
+                    <TouchableOpacity
+                      style={styles.toastPlusBtn}
+                      onPress={() => {
+                        const code = scanBanner.barcode!;
+                        incrementItem(code, activeCartSlot);
+                        playSuccessBeep();
+                        const state = useCartStore.getState();
+                        const list =
+                          activeCartSlot === 1
+                            ? state.items
+                            : state.familySecondaryItems;
+                        const updated = list.find((i) => i.barcode === code);
+                        if (updated) {
+                          setScanBanner({
+                            ...scanBanner,
+                            text: `${updated.name} · Qty ${updated.quantity} (₹${
+                              updated.storePrice * updated.quantity
+                            })`,
+                          });
+                        }
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.toastPlusText}>+1</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.toastUndoBtn}
+                      onPress={() => {
+                        decrementItem(scanBanner.barcode!, activeCartSlot);
+                        setScanBanner(null);
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.toastUndoText}>Undo</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                <TouchableOpacity
+                  style={styles.noticeDismiss}
+                  onPress={() => setScanBanner(null)}
+                >
+                  <X
+                    size={ICON.size}
+                    color={COLORS.textSecondary}
+                    strokeWidth={ICON.strokeWidth}
+                  />
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        )}
+
         {/* Single Primary Action Footer */}
         <View style={styles.footerBar}>
           <View style={styles.footerSummaryRow}>
@@ -864,9 +977,58 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     flex: 1,
   },
   scannerSection: {
-    height: 264,
+    height: 232,
     position: 'relative',
     backgroundColor: COLORS.surface,
+  },
+  collapsedScannerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.page,
+    paddingVertical: SPACING.sm,
+    backgroundColor: COLORS.background,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.divider,
+  },
+  openScannerChip: {
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: COLORS.accent,
+    paddingHorizontal: SPACING.md,
+    borderRadius: RADIUS.card,
+  },
+  openScannerChipText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.white,
+  },
+  collapsedBarcodeInput: {
+    flex: 1,
+    height: 38,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.card,
+    paddingHorizontal: SPACING.md,
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    color: COLORS.textPrimary,
+  },
+  collapsedAddBtn: {
+    height: 38,
+    paddingHorizontal: SPACING.md,
+    backgroundColor: COLORS.tagBg,
+    borderRadius: RADIUS.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  collapsedAddBtnText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.accent,
   },
   cameraToggleBtn: {
     position: 'absolute',
@@ -881,6 +1043,8 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   cartSection: {
     flex: 1,
+    minHeight: 0,
+    position: 'relative',
     backgroundColor: COLORS.background,
   },
   noticeBar: {
@@ -1083,7 +1247,60 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   cartListContent: {
     padding: SPACING.page,
+    paddingBottom: 96,
     gap: SPACING.md,
+  },
+  listFlex: {
+    flex: 1,
+    minHeight: 0,
+  },
+  showMoreBtn: {
+    minHeight: TOUCH_TARGET.min,
+    backgroundColor: COLORS.tagBg,
+    borderRadius: RADIUS.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.page,
+  },
+  showMoreBtnText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.accent,
+  },
+  floatingNoticeStack: {
+    position: 'absolute',
+    left: SPACING.md,
+    right: SPACING.md,
+    bottom: 112,
+    zIndex: 30,
+    gap: SPACING.xs,
+  },
+  floatingNoticeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.card,
+    borderWidth: 1,
+    borderColor: COLORS.divider,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
+  },
+  floatingScanToast: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.xs,
+    backgroundColor: COLORS.discountBg,
+    borderRadius: RADIUS.card,
+    borderWidth: 1,
+    borderColor: COLORS.divider,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
+  },
+  floatingScanToastError: {
+    backgroundColor: COLORS.dangerBg,
   },
   itemCard: {
     flexDirection: 'row',
@@ -1191,6 +1408,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   catalogBrowserWrapper: {
     flex: 1,
+    minHeight: 0,
   },
   searchBarRow: {
     flexDirection: 'row',
