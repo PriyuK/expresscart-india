@@ -64,6 +64,10 @@ export interface BackendFamilyRoom {
   session: BackendFamilySession;
   cart1Items: any[];
   cart2Items: any[];
+  paidOrderId?: string;
+  paidByName?: string;
+  paidAt?: string;
+  paidExitPass?: BackendExitPass;
   updatedAt: string;
 }
 
@@ -273,6 +277,10 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             is_active BOOLEAN NOT NULL DEFAULT TRUE,
             cart1_items JSONB NOT NULL DEFAULT '[]'::jsonb,
             cart2_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+            paid_order_id TEXT,
+            paid_by_name TEXT,
+            paid_at TIMESTAMPTZ,
+            paid_exit_pass JSONB,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           )
         `,
@@ -334,6 +342,10 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE stores ADD COLUMN IF NOT EXISTS gstin TEXT`,
         sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT`,
         sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS price_source TEXT NOT NULL DEFAULT 'ESTIMATED'`,
+        sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_order_id TEXT`,
+        sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_by_name TEXT`,
+        sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`,
+        sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_exit_pass JSONB`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_by_staff_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS requires_counter_checkout BOOLEAN NOT NULL DEFAULT FALSE`,
@@ -976,6 +988,10 @@ export async function dbGetFamilyRoom(pinCode: string): Promise<BackendFamilyRoo
         },
         cart1Items: Array.isArray(r.cart1_items) ? r.cart1_items : [],
         cart2Items: Array.isArray(r.cart2_items) ? r.cart2_items : [],
+        paidOrderId: r.paid_order_id || undefined,
+        paidByName: r.paid_by_name || undefined,
+        paidAt: r.paid_at ? new Date(r.paid_at).toISOString() : undefined,
+        paidExitPass: r.paid_exit_pass || undefined,
         updatedAt: new Date(r.updated_at).toISOString(),
       };
     }
@@ -994,7 +1010,10 @@ export async function dbUpsertFamilyRoom(
   if (pgReady) {
     const sql = getSql()!;
     await sql`
-      INSERT INTO family_sessions (pin_code, session_id, host_name, host_phone, member_name, is_active, cart1_items, cart2_items, updated_at)
+      INSERT INTO family_sessions (
+        pin_code, session_id, host_name, host_phone, member_name, is_active,
+        cart1_items, cart2_items, paid_order_id, paid_by_name, paid_at, paid_exit_pass, updated_at
+      )
       VALUES (
         ${cleanPin},
         ${room.session.sessionId},
@@ -1004,13 +1023,24 @@ export async function dbUpsertFamilyRoom(
         ${room.session.isActive},
         ${JSON.stringify(room.cart1Items)}::jsonb,
         ${JSON.stringify(room.cart2Items)}::jsonb,
+        ${room.paidOrderId || null},
+        ${room.paidByName || null},
+        ${room.paidAt || null},
+        ${room.paidExitPass ? JSON.stringify(room.paidExitPass) : null}::jsonb,
         NOW()
       )
       ON CONFLICT (pin_code) DO UPDATE SET
+        session_id = EXCLUDED.session_id,
+        host_name = EXCLUDED.host_name,
+        host_phone = EXCLUDED.host_phone,
         member_name = EXCLUDED.member_name,
         is_active = EXCLUDED.is_active,
         cart1_items = EXCLUDED.cart1_items,
         cart2_items = EXCLUDED.cart2_items,
+        paid_order_id = EXCLUDED.paid_order_id,
+        paid_by_name = EXCLUDED.paid_by_name,
+        paid_at = EXCLUDED.paid_at,
+        paid_exit_pass = EXCLUDED.paid_exit_pass,
         updated_at = NOW()
     `;
   }
@@ -1018,6 +1048,43 @@ export async function dbUpsertFamilyRoom(
   local.familyRoomsByPin[cleanPin] = room;
   saveLocalDb(local);
   return room;
+}
+
+export async function dbMarkFamilyRoomPaid(
+  familySessionCodeOrPin: string,
+  exitPass: BackendExitPass
+): Promise<void> {
+  const cleanPin = String(familySessionCodeOrPin || '')
+    .replace(/\D/g, '')
+    .slice(-4);
+  if (!/^\d{4}$/.test(cleanPin)) return;
+
+  const paidByName = exitPass.customerName || 'Family Member';
+  const paidAtIso = new Date().toISOString();
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    await sql`
+      UPDATE family_sessions
+      SET
+        paid_order_id = ${exitPass.orderId},
+        paid_by_name = ${paidByName},
+        paid_at = NOW(),
+        paid_exit_pass = ${JSON.stringify(exitPass)}::jsonb,
+        updated_at = NOW()
+      WHERE pin_code = ${cleanPin}
+    `;
+  }
+  const local = loadLocalDb();
+  const room = local.familyRoomsByPin?.[cleanPin];
+  if (room) {
+    room.paidOrderId = exitPass.orderId;
+    room.paidByName = paidByName;
+    room.paidAt = paidAtIso;
+    room.paidExitPass = exitPass;
+    room.updatedAt = paidAtIso;
+    saveLocalDb(local);
+  }
 }
 
 export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPass> {
@@ -1250,6 +1317,9 @@ export async function dbRecordRazorpayPaymentEvent(params: {
       const local = loadLocalDb();
       local.ordersById[mapped.orderId] = mapped;
       saveLocalDb(local);
+      if (resolvedStatus === 'PAID' && mapped.familySessionCode) {
+        await dbMarkFamilyRoomPaid(mapped.familySessionCode, mapped);
+      }
       return mapped;
     }
   }
@@ -1264,6 +1334,9 @@ export async function dbRecordRazorpayPaymentEvent(params: {
     localExisting.upiRef = resolvedUpiRef;
     localExisting.paymentEvents = nextEvents;
     saveLocalDb(local);
+    if (resolvedStatus === 'PAID' && localExisting.familySessionCode) {
+      await dbMarkFamilyRoomPaid(localExisting.familySessionCode, localExisting);
+    }
     return localExisting;
   }
   return null;

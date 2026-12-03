@@ -247,8 +247,10 @@ interface CartState {
   familySecondaryItems: CartItem[]; // Family Cart #2
   activeCartSlot: 1 | 2;
   familySession: FamilySession | null;
+  familyPaidExitPass: ExitPassPayload | null;
   lastScannedItem: CartItem | null;
   duplicateFamilyAlert: string | null;
+  clearFamilyPaidExitPass: () => void;
   setActiveCartSlot: (slot: 1 | 2) => void;
   startFamilySession: (memberName?: string) => Promise<{
     ok: boolean;
@@ -1115,6 +1117,7 @@ export const useCartStore = create<CartState>()(
         const session = res.data.room.session;
         set({
           familySession: session,
+          familyPaidExitPass: null,
           activeCartSlot: 1,
           backendConnected: true,
         });
@@ -1167,6 +1170,7 @@ export const useCartStore = create<CartState>()(
         const room = res.data.room;
         set({
           familySession: room.session,
+          familyPaidExitPass: null,
           activeCartSlot: 2,
           items: Array.isArray(room.cart1Items) ? room.cart1Items : [],
           familySecondaryItems: Array.isArray(room.cart2Items)
@@ -1178,6 +1182,9 @@ export const useCartStore = create<CartState>()(
         return { ok: true, session: room.session };
       },
 
+      familyPaidExitPass: null,
+      clearFamilyPaidExitPass: () => set({ familyPaidExitPass: null }),
+
       syncFamilyRoomWithBackend: async (pushActiveSlot = false) => {
         const state = get();
         if (!state.familySession?.pinCode || state.isOfflineDeadZone) return;
@@ -1186,10 +1193,12 @@ export const useCartStore = create<CartState>()(
           const slot = state.activeCartSlot || 1;
           const res = await callBackendApiWithResult<{
             ok: boolean;
+            alreadyPaid?: boolean;
             room?: {
               session: FamilySession;
               cart1Items?: CartItem[];
               cart2Items?: CartItem[];
+              paidExitPass?: ExitPassPayload;
             };
           }>('/api/family', {
             method: 'POST',
@@ -1208,6 +1217,17 @@ export const useCartStore = create<CartState>()(
           }
           if (res.ok && res.data?.room) {
             const room = res.data.room;
+            if (room.paidExitPass) {
+              get().recordVerifiedExitPass(room.paidExitPass);
+              set({
+                familySession: room.session,
+                familyPaidExitPass: room.paidExitPass,
+                items: [],
+                familySecondaryItems: [],
+                backendConnected: true,
+              });
+              return;
+            }
             set({
               familySession: room.session,
               ...(slot === 1
@@ -1233,6 +1253,7 @@ export const useCartStore = create<CartState>()(
             session: FamilySession;
             cart1Items?: CartItem[];
             cart2Items?: CartItem[];
+            paidExitPass?: ExitPassPayload;
           };
         }>('/api/family', {
           method: 'GET',
@@ -1246,6 +1267,17 @@ export const useCartStore = create<CartState>()(
         }
         if (pullRes.ok && pullRes.data?.room) {
           const room = pullRes.data.room;
+          if (room.paidExitPass) {
+            get().recordVerifiedExitPass(room.paidExitPass);
+            set({
+              familySession: room.session,
+              familyPaidExitPass: room.paidExitPass,
+              items: [],
+              familySecondaryItems: [],
+              backendConnected: true,
+            });
+            return;
+          }
           const slot = get().activeCartSlot || 1;
           set({
             familySession: room.session,
@@ -1267,9 +1299,16 @@ export const useCartStore = create<CartState>()(
 
       leaveFamilySession: () => {
         const state = get();
+        const isCurrentFamilySessionPaid =
+          Boolean(state.familyPaidExitPass) ||
+          (state.lastExitPass?.paymentStatus === 'PAID' &&
+            Boolean(state.familySession?.sessionId) &&
+            state.lastExitPass?.familySessionCode ===
+              state.familySession?.sessionId);
         if (
           state.familySession?.pinCode &&
           state.activeCartSlot === 1 &&
+          !isCurrentFamilySessionPaid &&
           !state.isOfflineDeadZone
         ) {
           callBackendApi('/api/family', {
@@ -1282,6 +1321,7 @@ export const useCartStore = create<CartState>()(
         }
         set({
           familySession: null,
+          familyPaidExitPass: null,
           activeCartSlot: 1,
           familySecondaryItems: [],
           duplicateFamilyAlert: null,
@@ -1573,6 +1613,7 @@ export const useCartStore = create<CartState>()(
         set({
           items: [],
           familySecondaryItems: [],
+          familyPaidExitPass: null,
           lastScannedItem: null,
           duplicateFamilyAlert: null,
           securityFlags: [],

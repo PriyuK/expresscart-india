@@ -53,6 +53,10 @@ export default async function handler(req: any, res: any) {
       },
       cart1Items: Array.isArray(cart1Items) ? cart1Items : [],
       cart2Items: Array.isArray(cart2Items) ? cart2Items : [],
+      paidOrderId: undefined,
+      paidByName: undefined,
+      paidAt: undefined,
+      paidExitPass: undefined,
       updatedAt: new Date().toISOString(),
     };
 
@@ -76,6 +80,14 @@ export default async function handler(req: any, res: any) {
           'Invalid or expired 4-digit Family PIN. Ask the host to share their active PIN.',
       });
     }
+    if (room.paidExitPass || room.paidOrderId) {
+      return res.status(409).json({
+        ok: false,
+        code: 'FAMILY_ALREADY_PAID',
+        error:
+          'This family cart has already been paid. Start a new family session for a new trip.',
+      });
+    }
     if (memberName) {
       room.session.memberName = String(memberName).trim();
     }
@@ -97,6 +109,14 @@ export default async function handler(req: any, res: any) {
       return res.status(404).json({
         ok: false,
         error: 'Family session is no longer active.',
+      });
+    }
+
+    if (room.paidExitPass || room.paidOrderId) {
+      return res.status(200).json({
+        ok: true,
+        alreadyPaid: true,
+        room,
       });
     }
 

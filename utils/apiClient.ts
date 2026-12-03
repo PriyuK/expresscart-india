@@ -113,6 +113,7 @@ async function fetchJsonWithOrigins<T = any>(
       return {
         ok: false,
         status: res.status,
+        data: json as T,
         error: json?.error || `Request failed (${res.status})`,
       };
     } catch {

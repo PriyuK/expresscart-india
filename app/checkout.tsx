@@ -84,6 +84,11 @@ export default function CheckoutScreen() {
     items,
     familySecondaryItems,
     familySession,
+    familyPaidExitPass,
+    clearFamilyPaidExitPass,
+    syncFamilyRoomWithBackend,
+    leaveFamilySession,
+    isOfflineDeadZone,
     securityFlags,
     swappedUnpaidBarcodesInBasket,
     getCombinedCartItems,
@@ -216,6 +221,32 @@ export default function CheckoutScreen() {
   );
 
   useEffect(() => {
+    if (familyPaidExitPass && !exitPass) {
+      setPendingRazorpayOrder(null);
+      setPaymentOutcome(null);
+      setIsProcessingPayment(false);
+      setExitPass(familyPaidExitPass);
+    }
+  }, [familyPaidExitPass, exitPass]);
+
+  useEffect(() => {
+    if (!familySession?.isActive || exitPass || isOfflineDeadZone) {
+      return;
+    }
+    syncFamilyRoomWithBackend(false).catch(() => {});
+    const timer = setInterval(() => {
+      syncFamilyRoomWithBackend(false).catch(() => {});
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [
+    familySession?.isActive,
+    familySession?.pinCode,
+    exitPass,
+    isOfflineDeadZone,
+    syncFamilyRoomWithBackend,
+  ]);
+
+  useEffect(() => {
     if (paymentOutcome?.status !== 'pending' || pendingPollCount >= 10) {
       return;
     }
@@ -270,6 +301,8 @@ export default function CheckoutScreen() {
           const latestState = useCartStore.getState();
           const createRes = await callRazorpayApi<{
             ok: boolean;
+            code?: string;
+            exitPass?: ExitPassPayload;
             order_id: string;
             amount: number;
             currency: string;
@@ -284,10 +317,7 @@ export default function CheckoutScreen() {
               customerPhone: latestState.userProfile?.phone || '9820411290',
               cart1Items: latestState.items,
               cart2Items: latestState.familySecondaryItems,
-              isFamilyOrder: Boolean(
-                latestState.familySession?.isActive &&
-                  latestState.familySecondaryItems.length > 0
-              ),
+              isFamilyOrder: Boolean(latestState.familySession?.isActive),
               familySessionCode: latestState.familySession?.sessionId,
               securityFlags: latestState.securityFlags,
               swappedUnpaidBarcodesInBasket:
@@ -295,6 +325,15 @@ export default function CheckoutScreen() {
               currency: 'INR',
             },
           });
+
+          if (createRes.status === 409 && createRes.data?.exitPass) {
+            setIsProcessingPayment(false);
+            setPendingRazorpayOrder(null);
+            setPaymentOutcome(null);
+            recordVerifiedExitPass(createRes.data.exitPass);
+            setExitPass(createRes.data.exitPass);
+            return;
+          }
 
           if (!createRes.ok || !createRes.data?.order_id) {
             setIsProcessingPayment(false);
@@ -524,6 +563,8 @@ export default function CheckoutScreen() {
               ? 'Billing was completed at the counter. Keep your physical paper bill handy at the exit.'
               : isCounterHandoffPending
               ? 'Show this QR at any manned billing counter to pay and collect your physical bill.'
+              : exitPass.isFamilyOrder || exitPass.familySessionCode
+              ? `Paid by ${exitPass.customerName || 'Family member'} · Shared Exit Pass synced on both phones.`
               : 'Show this signed QR exit pass at the express gate.'}
           </Text>
         </View>
@@ -637,6 +678,10 @@ export default function CheckoutScreen() {
           style={styles.primaryButton}
           onPress={() => {
             clearCart();
+            clearFamilyPaidExitPass();
+            if (familySession?.isActive) {
+              leaveFamilySession();
+            }
             router.replace('/');
           }}
           activeOpacity={0.88}
@@ -648,6 +693,10 @@ export default function CheckoutScreen() {
           style={styles.secondaryTextLink}
           onPress={() => {
             clearCart();
+            clearFamilyPaidExitPass();
+            if (familySession?.isActive) {
+              leaveFamilySession();
+            }
             router.push('/orders');
           }}
         >
@@ -1033,6 +1082,12 @@ export default function CheckoutScreen() {
             </TouchableOpacity>
           </View>
         )}
+
+      {familySession?.isActive && !isForcedCounterCheckout && (
+        <Text style={[styles.billCaption, { textAlign: 'center', marginBottom: SPACING.sm }]}>
+          Shared family cart · Only one phone needs to pay. Both phones automatically get the same Exit QR.
+        </Text>
+      )}
 
       {/* Single Primary Action */}
       <TouchableOpacity

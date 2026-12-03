@@ -2,6 +2,7 @@ import Razorpay from 'razorpay';
 import {
   dbGetProductByBarcode,
   dbGetCatalogAndStores,
+  dbGetFamilyRoom,
   dbGetUser,
   dbSaveOrder,
   signExitPassPayload,
@@ -89,6 +90,23 @@ export default async function handler(req: any, res: any) {
       ok: false,
       error: 'cart1Items and cart2Items must be arrays',
     });
+  }
+
+  const familyPin = String(familySessionCode || '')
+    .replace(/\D/g, '')
+    .slice(-4);
+  if (/^\d{4}$/.test(familyPin)) {
+    const familyRoom = await dbGetFamilyRoom(familyPin);
+    if (familyRoom?.paidExitPass || familyRoom?.paidOrderId) {
+      return res.status(409).json({
+        ok: false,
+        code: 'FAMILY_ALREADY_PAID',
+        error: `This family cart was already paid by ${
+          familyRoom.paidByName || 'your family member'
+        }. Showing your shared Exit Pass.`,
+        exitPass: familyRoom.paidExitPass,
+      });
+    }
   }
 
   const combinedMap: Record<string, any> = {};
@@ -270,7 +288,7 @@ export default async function handler(req: any, res: any) {
     promoSavings,
     totalItemCount,
     cartWeightGrams,
-    isFamilyOrder: Boolean(isFamilyOrder && cart2ItemCount > 0),
+    isFamilyOrder: Boolean(isFamilyOrder || /^\d{4}$/.test(familyPin)),
     familySessionCode,
     cart1ItemCount,
     cart1WeightGrams,

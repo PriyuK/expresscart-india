@@ -63,6 +63,7 @@ export default function ShopScreen() {
     activeCartSlot,
     setActiveCartSlot,
     familySession,
+    familyPaidExitPass,
     syncFamilyRoomWithBackend,
     duplicateFamilyAlert,
     clearDuplicateFamilyAlert,
@@ -123,6 +124,12 @@ export default function ShopScreen() {
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+
+  useEffect(() => {
+    if (familyPaidExitPass) {
+      router.push('/checkout');
+    }
+  }, [familyPaidExitPass, router]);
 
   useEffect(() => {
     if (!familySession?.isActive || isOfflineDeadZone) return;
