@@ -219,7 +219,8 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
             package_color_hex TEXT NOT NULL,
             package_color_name TEXT NOT NULL,
             is_quick_test BOOLEAN NOT NULL DEFAULT FALSE,
-            is_high_value_audit BOOLEAN NOT NULL DEFAULT FALSE
+            is_high_value_audit BOOLEAN NOT NULL DEFAULT FALSE,
+            image_url TEXT
           )
         `,
         sql`
@@ -330,6 +331,7 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_policy_version TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS store_gstin TEXT`,
         sql`ALTER TABLE stores ADD COLUMN IF NOT EXISTS gstin TEXT`,
+        sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_by_staff_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS requires_counter_checkout BOOLEAN NOT NULL DEFAULT FALSE`,
@@ -396,11 +398,11 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
               INSERT INTO products (
                 barcode, name, brand, unit, category, mrp, store_price, weight_grams,
                 emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
-                package_color_hex, package_color_name, is_quick_test, is_high_value_audit
+                package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url
               ) VALUES (
                 ${p.barcode}, ${p.name}, ${p.brand}, ${p.unit}, ${p.category}, ${p.mrp}, ${p.storePrice}, ${p.weightGrams},
                 ${p.emoji}, ${p.bgColor}, ${p.accentColor}, ${p.aisle}, ${p.gstPercent}, ${p.offerType || 'NONE'}, ${p.offerTag || null},
-                ${p.packageColorHex}, ${p.packageColorName}, ${Boolean(p.isQuickTest)}, ${Boolean(p.isHighValueAudit)}
+                ${p.packageColorHex}, ${p.packageColorName}, ${Boolean(p.isQuickTest)}, ${Boolean(p.isHighValueAudit)}, ${p.imageUrl || null}
               )
               ON CONFLICT (barcode) DO NOTHING
             `
@@ -594,6 +596,7 @@ function mapRowToProduct(r: any): BackendCatalogItem {
     packageColorName: r.package_color_name,
     isQuickTest: Boolean(r.is_quick_test),
     isHighValueAudit: Boolean(r.is_high_value_audit),
+    imageUrl: r.image_url || undefined,
   };
 }
 
@@ -692,7 +695,7 @@ export async function dbBulkUpsertProducts(
             INSERT INTO products (
               barcode, name, brand, unit, category, mrp, store_price, weight_grams,
               emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
-              package_color_hex, package_color_name, is_quick_test, is_high_value_audit
+              package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url
             ) VALUES (
               ${product.barcode}, ${product.name}, ${product.brand}, ${product.unit}, ${product.category},
               ${product.mrp}, ${product.storePrice}, ${product.weightGrams},
@@ -700,7 +703,7 @@ export async function dbBulkUpsertProducts(
               ${product.aisle || 'Aisle 01'}, ${product.gstPercent ?? 12},
               ${product.offerType || 'NONE'}, ${product.offerTag || null},
               ${product.packageColorHex || '#10B981'}, ${product.packageColorName || 'Standard Pack'},
-              ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}
+              ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}, ${product.imageUrl || null}
             )
             ON CONFLICT (barcode) DO UPDATE SET
               name = EXCLUDED.name,
@@ -716,7 +719,8 @@ export async function dbBulkUpsertProducts(
               offer_tag = EXCLUDED.offer_tag,
               package_color_hex = EXCLUDED.package_color_hex,
               package_color_name = EXCLUDED.package_color_name,
-              is_high_value_audit = EXCLUDED.is_high_value_audit
+              is_high_value_audit = EXCLUDED.is_high_value_audit,
+              image_url = COALESCE(EXCLUDED.image_url, products.image_url)
           `
         )
       );
@@ -759,7 +763,7 @@ export async function dbUpsertProduct(
       INSERT INTO products (
         barcode, name, brand, unit, category, mrp, store_price, weight_grams,
         emoji, bg_color, accent_color, aisle, gst_percent, offer_type, offer_tag,
-        package_color_hex, package_color_name, is_quick_test, is_high_value_audit
+        package_color_hex, package_color_name, is_quick_test, is_high_value_audit, image_url
       ) VALUES (
         ${product.barcode}, ${product.name}, ${product.brand}, ${product.unit}, ${product.category},
         ${product.mrp}, ${product.storePrice}, ${product.weightGrams},
@@ -767,7 +771,7 @@ export async function dbUpsertProduct(
         ${product.aisle || 'Aisle 01'}, ${product.gstPercent ?? 12},
         ${product.offerType || 'NONE'}, ${product.offerTag || null},
         ${product.packageColorHex || '#10B981'}, ${product.packageColorName || 'Standard Pack'},
-        ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}
+        ${Boolean(product.isQuickTest)}, ${Boolean(product.isHighValueAudit)}, ${product.imageUrl || null}
       )
       ON CONFLICT (barcode) DO UPDATE SET
         name = EXCLUDED.name,
@@ -783,7 +787,8 @@ export async function dbUpsertProduct(
         offer_tag = EXCLUDED.offer_tag,
         package_color_hex = EXCLUDED.package_color_hex,
         package_color_name = EXCLUDED.package_color_name,
-        is_high_value_audit = EXCLUDED.is_high_value_audit
+        is_high_value_audit = EXCLUDED.is_high_value_audit,
+        image_url = COALESCE(EXCLUDED.image_url, products.image_url)
     `;
   }
   const local = loadLocalDb();
@@ -801,28 +806,7 @@ export async function dbGetProductByBarcode(
     const sql = getSql()!;
     const rows = await sql`SELECT * FROM products WHERE barcode = ${clean} LIMIT 1`;
     if (rows.length > 0) {
-      const r: any = rows[0];
-      return {
-        barcode: r.barcode,
-        name: r.name,
-        brand: r.brand,
-        unit: r.unit,
-        category: r.category,
-        mrp: Number(r.mrp),
-        storePrice: Number(r.store_price),
-        weightGrams: Number(r.weight_grams),
-        emoji: r.emoji,
-        bgColor: r.bg_color,
-        accentColor: r.accent_color,
-        aisle: r.aisle,
-        gstPercent: Number(r.gst_percent),
-        offerType: r.offer_type,
-        offerTag: r.offer_tag || undefined,
-        packageColorHex: r.package_color_hex,
-        packageColorName: r.package_color_name,
-        isQuickTest: Boolean(r.is_quick_test),
-        isHighValueAudit: Boolean(r.is_high_value_audit),
-      };
+      return mapRowToProduct(rows[0]);
     }
   }
   const local = loadLocalDb();

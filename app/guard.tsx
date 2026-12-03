@@ -7,7 +7,6 @@ import {
   ScrollView,
   TextInput,
   Modal,
-  Image,
   Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -27,6 +26,7 @@ import {
   Navigation,
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
+import ProductThumb from '../components/ProductThumb';
 import { useCartStore, ExitPassPayload, CartItem } from '../store/useCartStore';
 import {
   CATALOG_BY_BARCODE,
@@ -57,7 +57,6 @@ import {
   RADIUS,
   ICON,
   TOUCH_TARGET,
-  getProductImage,
 } from '../theme/tokens';
 
 const GST_SLABS = [0, 5, 12, 18, 28];
@@ -190,6 +189,7 @@ export default function GuardAuditScreen() {
     catalogCache,
     stores,
     syncStoreCatalogApi,
+    syncRealIndiaCatalog,
     upsertCatalogProduct,
     bulkImportCsvProducts,
     deleteCatalogProduct,
@@ -263,9 +263,10 @@ export default function GuardAuditScreen() {
   const [invFeedback, setInvFeedback] = useState<string | null>(null);
 
   const [showCsvModal, setShowCsvModal] = useState(false);
-  const [csvText, setCsvText] = useState(SAMPLE_POS_CSV_TEMPLATE);
+  const [csvText, setCsvText] = useState('');
   const [csvReplaceAll, setCsvReplaceAll] = useState(false);
   const [csvImporting, setCsvImporting] = useState(false);
+  const [syncingIndiaCatalog, setSyncingIndiaCatalog] = useState(false);
   const [csvError, setCsvError] = useState<string | null>(null);
 
   const [showStoresModal, setShowStoresModal] = useState(false);
@@ -749,6 +750,18 @@ export default function GuardAuditScreen() {
       `Imported ${res.importedCount} items from POS CSV${
         res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''
       }`
+    );
+  };
+
+  const handleSyncRealIndiaCatalog = async () => {
+    setSyncingIndiaCatalog(true);
+    setInvFeedback(null);
+    const res = await syncRealIndiaCatalog(false);
+    setSyncingIndiaCatalog(false);
+    setInvFeedback(
+      res.ok
+        ? `Synced ${res.importedCount} live Indian retail items across Food, Beauty & Household`
+        : res.error || 'Could not sync India product registry.'
     );
   };
 
@@ -1484,10 +1497,18 @@ export default function GuardAuditScreen() {
                         />
                       )}
                     </View>
-                    <Image
-                      source={{ uri: getProductImage(item.barcode) }}
-                      style={styles.itemThumb}
-                      resizeMode="cover"
+                    <ProductThumb
+                      barcode={item.barcode}
+                      imageUrl={
+                        item.imageUrl ||
+                        catalogCache.find((p) => p.barcode === item.barcode)
+                          ?.imageUrl
+                      }
+                      brand={item.brand}
+                      name={item.name}
+                      size={40}
+                      colors={COLORS}
+                      backgroundColor={COLORS.background}
                     />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.checkItemName} numberOfLines={1}>
@@ -1867,6 +1888,22 @@ export default function GuardAuditScreen() {
 
             <TouchableOpacity
               style={styles.inventorySecondaryBtn}
+              onPress={handleSyncRealIndiaCatalog}
+              disabled={syncingIndiaCatalog}
+              activeOpacity={0.82}
+            >
+              <RefreshCw
+                size={16}
+                color={COLORS.accent}
+                strokeWidth={ICON.strokeWidth}
+              />
+              <Text style={styles.inventorySecondaryBtnText}>
+                {syncingIndiaCatalog ? 'Syncing...' : 'Sync India'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.inventorySecondaryBtn}
               onPress={() => {
                 resetStoreForm(null);
                 setShowStoresModal(true);
@@ -1920,10 +1957,14 @@ export default function GuardAuditScreen() {
                 onPress={() => openEditModal(item)}
                 activeOpacity={0.78}
               >
-                <Image
-                  source={{ uri: getProductImage(item.barcode) }}
-                  style={styles.itemThumb}
-                  resizeMode="cover"
+                <ProductThumb
+                  barcode={item.barcode}
+                  imageUrl={item.imageUrl}
+                  brand={item.brand}
+                  name={item.name}
+                  size={40}
+                  colors={COLORS}
+                  backgroundColor={COLORS.background}
                 />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.checkItemName} numberOfLines={1}>
@@ -3073,6 +3114,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   },
   inventoryActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACING.sm,
   },

@@ -1,5 +1,6 @@
 import {
   dbGetCatalogAndStores,
+  dbGetProductByBarcode,
   dbUpsertProduct,
   dbBulkUpsertProducts,
   dbDeleteProduct,
@@ -10,7 +11,10 @@ import {
   BackendStoreBranch,
   OfferType,
 } from '../db/seedData';
-import { fetchOpenSourceDummyProducts } from '../lib/openSourceCatalog';
+import {
+  fetchRealIndiaHypermarketCatalog,
+  lookupRealBarcodeLive,
+} from '../lib/openSourceCatalog';
 import { requireStaffSession } from '../lib/auth';
 
 const VALID_OFFER_TYPES = new Set<OfferType>([
@@ -71,6 +75,10 @@ function normalizeCatalogProduct(product: any): BackendCatalogItem | null {
     ).trim(),
     isQuickTest: Boolean(product.isQuickTest),
     isHighValueAudit: storePrice >= 300,
+    imageUrl:
+      typeof product.imageUrl === 'string' && product.imageUrl.trim()
+        ? product.imageUrl.trim()
+        : undefined,
   };
 }
 
@@ -120,18 +128,19 @@ export default async function handler(req: any, res: any) {
       typeof req.body === 'string'
         ? JSON.parse(req.body || '{}')
         : req.body || {};
-    const { action, product, source } = body;
+    const { action, product, replaceAll } = body;
 
-    if (action === 'import-open-source') {
-      const resolvedSource =
-        source === 'openfoodfacts' ? 'openfoodfacts' : 'dummyjson';
+    if (
+      action === 'sync-open-india-catalog' ||
+      action === 'import-open-source'
+    ) {
       try {
-        const imported = await fetchOpenSourceDummyProducts(resolvedSource);
-        await dbBulkUpsertProducts(imported, false);
+        const imported = await fetchRealIndiaHypermarketCatalog();
+        await dbBulkUpsertProducts(imported, Boolean(replaceAll));
         const { products } = await dbGetCatalogAndStores();
         return res.status(200).json({
           ok: true,
-          source: resolvedSource,
+          source: 'OPEN_FACTS_INDIA_MULTI',
           importedCount: imported.length,
           skuCount: products.length,
           catalog: products,
@@ -139,7 +148,9 @@ export default async function handler(req: any, res: any) {
       } catch (err: any) {
         return res.status(502).json({
           ok: false,
-          error: err?.message || 'Failed to fetch open-source products',
+          error:
+            err?.message ||
+            'Failed to fetch live products from Open Food / Beauty / Products Facts India',
         });
       }
     }
@@ -283,11 +294,45 @@ export default async function handler(req: any, res: any) {
     return res.status(400).json({ ok: false, error: 'Invalid catalog mutation' });
   }
 
+  const { store, lat, lng, barcode } = req.query || {};
+
+  // Live single-barcode resolution (Store DB first -> Open Food/Beauty/Products Facts live)
+  if (barcode !== undefined && String(barcode).trim() !== '') {
+    const cleanBarcode = String(barcode).trim();
+    const existing = await dbGetProductByBarcode(cleanBarcode);
+    if (existing) {
+      return res.status(200).json({
+        ok: true,
+        found: true,
+        source: 'STORE_DB',
+        product: existing,
+      });
+    }
+
+    const liveProduct = await lookupRealBarcodeLive(cleanBarcode);
+    if (liveProduct) {
+      const saved = await dbUpsertProduct(liveProduct);
+      return res.status(200).json({
+        ok: true,
+        found: true,
+        source: 'OPEN_FACTS_LIVE',
+        product: saved,
+      });
+    }
+
+    return res.status(404).json({
+      ok: false,
+      found: false,
+      error:
+        'Barcode not found in store catalog or public Indian product registry. Ask store staff to add it.',
+    });
+  }
+
   const { stores, products: initialProducts, source } = await dbGetCatalogAndStores();
   let products = initialProducts;
   if (products.length === 0) {
     try {
-      const imported = await fetchOpenSourceDummyProducts('dummyjson');
+      const imported = await fetchRealIndiaHypermarketCatalog();
       await dbBulkUpsertProducts(imported, false);
       const refreshed = await dbGetCatalogAndStores();
       products = refreshed.products;
@@ -295,7 +340,6 @@ export default async function handler(req: any, res: any) {
       // Return empty catalog if external fetch fails offline
     }
   }
-  const { store, lat, lng } = req.query || {};
 
   let matchedStore = stores[0];
   let matchedDistanceKm: number | undefined;

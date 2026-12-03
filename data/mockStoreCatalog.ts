@@ -86,10 +86,13 @@ export const STORE_CATEGORIES = [
   'Instant Food',
   'Biscuits & Snacks',
   'Beverages',
-  'Household & Care',
+  'Personal Care & Beauty',
+  'Household & Cleaning',
+  'Health & Wellness',
+  'Home & General',
 ];
 
-// Populated dynamically from the open-source DummyJSON Products API via /api/catalog
+// Populated live from store POS PostgreSQL catalog & Open Food / Beauty / Products Facts India via /api/catalog
 export const STORE_CATALOG: CatalogItem[] = [];
 
 // Pre-indexed O(1) lookup dictionary for <1ms offline barcode resolution

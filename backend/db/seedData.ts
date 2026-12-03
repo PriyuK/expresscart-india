@@ -76,7 +76,7 @@ export const SEED_STORES: BackendStoreBranch[] = [
   },
 ];
 
-// Populated dynamically from the open-source DummyJSON Products API via /api/catalog
+// Populated dynamically from real Indian retail catalogs via /api/catalog
 export const SEED_PRODUCTS: BackendCatalogItem[] = [];
 
 export const SEED_PRODUCTS_BY_BARCODE: Record<string, BackendCatalogItem> =

@@ -84,6 +84,7 @@ export interface CartItem {
   cartSlot?: 1 | 2;
   addedBy?: string;
   dropVerifiedAt?: string;
+  imageUrl?: string;
 }
 
 export interface ExitPassPayload {
@@ -228,9 +229,15 @@ interface CartState {
       longitude: number;
     }
   ) => Promise<{ ok: boolean; store?: StoreBranch; error?: string }>;
-  importOpenSourceProducts: (
-    source?: 'dummyjson' | 'openfoodfacts'
+  syncRealIndiaCatalog: (
+    replaceAll?: boolean
   ) => Promise<{ ok: boolean; importedCount: number; error?: string }>;
+  lookupAndAddBarcodeLive: (barcode: string) => Promise<{
+    ok: boolean;
+    product?: CatalogItem;
+    source?: string;
+    error?: string;
+  }>;
   toggleOfflineDeadZone: () => void;
 
   // Cart & Family Multi-Cart State
@@ -354,6 +361,7 @@ function buildCartItemFromCatalog(
     cartSlot,
     addedBy,
     dropVerifiedAt: new Date().toLocaleTimeString(),
+    imageUrl: catalogItem.imageUrl,
     quantity,
   };
 }
@@ -948,13 +956,13 @@ export const useCartStore = create<CartState>()(
         };
       },
 
-      importOpenSourceProducts: async (source = 'dummyjson') => {
+      syncRealIndiaCatalog: async (replaceAll = false) => {
         const state = get();
         const res = await callBackendApi('/api/catalog', {
           method: 'POST',
           body: {
-            action: 'import-open-source',
-            source,
+            action: 'sync-open-india-catalog',
+            replaceAll: Boolean(replaceAll),
           },
           isOfflineDeadZone: state.isOfflineDeadZone,
         });
@@ -963,7 +971,7 @@ export const useCartStore = create<CartState>()(
           return {
             ok: false,
             importedCount: 0,
-            error: res?.error || 'Unable to import open-source products',
+            error: res?.error || 'Unable to sync live India retail catalog',
           };
         }
 
@@ -973,17 +981,75 @@ export const useCartStore = create<CartState>()(
             backendConnected: true,
             lastCatalogSyncTime: new Date().toLocaleTimeString(),
           });
-        } else if (Array.isArray(res.customProducts)) {
-          set({
-            catalogCache: res.customProducts,
-            backendConnected: true,
-            lastCatalogSyncTime: new Date().toLocaleTimeString(),
-          });
         }
 
         return {
           ok: true,
           importedCount: Number(res.importedCount) || 0,
+        };
+      },
+
+      lookupAndAddBarcodeLive: async (barcode: string) => {
+        const cleanCode = String(barcode || '').trim();
+        if (!cleanCode) {
+          return { ok: false, error: 'Invalid barcode.' };
+        }
+
+        if (get().addItemByBarcode(cleanCode)) {
+          const added = get().lastScannedItem;
+          return {
+            ok: true,
+            product:
+              get().catalogCache.find((p) => p.barcode === cleanCode) ||
+              (added as unknown as CatalogItem),
+            source: 'LOCAL_CACHE',
+          };
+        }
+
+        const state = get();
+        if (state.isOfflineDeadZone) {
+          return {
+            ok: false,
+            error: `Offline — barcode ${cleanCode} is not in local store cache.`,
+          };
+        }
+
+        const res = await callBackendApiWithResult<{
+          ok: boolean;
+          found?: boolean;
+          source?: string;
+          product?: CatalogItem;
+          error?: string;
+        }>('/api/catalog', {
+          method: 'GET',
+          query: { barcode: cleanCode },
+          isOfflineDeadZone: state.isOfflineDeadZone,
+        });
+
+        if (!res.ok || !res.data?.ok || !res.data.product) {
+          return {
+            ok: false,
+            error:
+              res.error ||
+              res.data?.error ||
+              `Barcode ${cleanCode} not found in store catalog.`,
+          };
+        }
+
+        const liveProduct = res.data.product;
+        set((prev) => ({
+          catalogCache: [
+            liveProduct,
+            ...prev.catalogCache.filter((p) => p.barcode !== liveProduct.barcode),
+          ],
+          backendConnected: true,
+        }));
+        get().addItemByBarcode(liveProduct.barcode);
+
+        return {
+          ok: true,
+          product: liveProduct,
+          source: res.data.source || 'OPEN_FACTS_LIVE',
         };
       },
 
@@ -1214,14 +1280,13 @@ export const useCartStore = create<CartState>()(
         if (!state.familySession?.isActive) {
           return null;
         }
-        const sampleBarcodes = [
-          '8901052014019',
-          '8901088062152',
-          '8904004400236',
-          '8901063014329',
-        ];
+        const liveBarcodes = state.catalogCache.map((p) => p.barcode);
         const chosenBarcode =
-          barcode || sampleBarcodes[Math.floor(Math.random() * sampleBarcodes.length)];
+          barcode ||
+          (liveBarcodes.length > 0
+            ? liveBarcodes[Math.floor(Math.random() * liveBarcodes.length)]
+            : undefined);
+        if (!chosenBarcode) return null;
         get().addItemByBarcode(chosenBarcode, 2);
         return get().lastScannedItem;
       },

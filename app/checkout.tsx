@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   ScrollView,
   Platform,
-  Image,
   ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -51,10 +50,10 @@ import {
   RADIUS,
   ICON,
   TOUCH_TARGET,
-  getProductImage,
   formatCleanStoreName,
   buildCompactExitPassQrString,
 } from '../theme/tokens';
+import ProductThumb from '../components/ProductThumb';
 
 type PaymentOutcomeState =
   | null
@@ -89,7 +88,6 @@ export default function CheckoutScreen() {
     familySession,
     securityFlags,
     swappedUnpaidBarcodesInBasket,
-    addItemByBarcode,
     getCombinedCartItems,
     generateExitPass,
     recordVerifiedExitPass,
@@ -236,19 +234,13 @@ export default function CheckoutScreen() {
     return () => clearTimeout(timer);
   }, [paymentOutcome, pendingPollCount, checkPendingOrderStatus]);
 
-  const handleLoadSampleCart = () => {
-    const sampleItems = (catalogCache || []).slice(0, 3);
-    sampleItems.forEach((item) => addItemByBarcode(item.barcode));
-    setWalletError(null);
-    setPaymentOutcome(null);
-  };
-
   const handlePayNow = async () => {
     setWalletError(null);
     setPaymentOutcome(null);
 
     if (totalItemCount === 0) {
-      handleLoadSampleCart();
+      router.push('/shop');
+      return;
     }
 
     if (isForcedCounterCheckout) {
@@ -558,30 +550,37 @@ export default function CheckoutScreen() {
 
         <View style={styles.itemsSummaryCard}>
           <Text style={styles.sectionTitle}>Items on this receipt</Text>
-          {(exitPass.allPaidItems || exitPass.auditItems).map((item, idx) => (
-            <View
-              key={item.barcode}
-              style={[
-                styles.receiptItemRow,
-                idx > 0 && styles.receiptItemDivider,
-              ]}
-            >
-              <Image
-                source={{ uri: getProductImage(item.barcode) }}
-                style={styles.receiptThumb}
-                resizeMode="cover"
-              />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.receiptItemName} numberOfLines={1}>
-                  {item.name}
+          {(exitPass.allPaidItems || exitPass.auditItems).map((item, idx) => {
+            const catMatch = catalogCache.find((p) => p.barcode === item.barcode);
+            return (
+              <View
+                key={item.barcode}
+                style={[
+                  styles.receiptItemRow,
+                  idx > 0 && styles.receiptItemDivider,
+                ]}
+              >
+                <ProductThumb
+                  barcode={item.barcode}
+                  imageUrl={item.imageUrl || catMatch?.imageUrl}
+                  brand={item.brand || catMatch?.brand}
+                  name={item.name}
+                  size={40}
+                  colors={COLORS}
+                  backgroundColor={COLORS.background}
+                />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.receiptItemName} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text style={styles.receiptItemSub}>Qty {item.quantity}</Text>
+                </View>
+                <Text style={styles.receiptItemPrice}>
+                  ₹{item.storePrice * item.quantity}
                 </Text>
-                <Text style={styles.receiptItemSub}>Qty {item.quantity}</Text>
               </View>
-              <Text style={styles.receiptItemPrice}>
-                ₹{item.storePrice * item.quantity}
-              </Text>
-            </View>
-          ))}
+            );
+          })}
 
           {(() => {
             const matchedStore = stores.find(
@@ -854,33 +853,15 @@ export default function CheckoutScreen() {
         <View style={[styles.surfaceCard, { gap: SPACING.sm }]}>
           <Text style={styles.billTotalLabel}>Your cart is empty</Text>
           <Text style={styles.pageBody}>
-            Scan items in the aisle or load a sample cart to test UPI checkout.
+            Scan barcodes in the aisle or browse live store items before checking out.
           </Text>
-          <View style={{ flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.xs }}>
-            <TouchableOpacity
-              style={[styles.primaryButton, { flex: 1, height: 44 }]}
-              onPress={() => router.push('/shop')}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.primaryButtonLabel}>Scan items</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                {
-                  flex: 1,
-                  height: 44,
-                  backgroundColor: COLORS.tagBg,
-                },
-              ]}
-              onPress={handleLoadSampleCart}
-              activeOpacity={0.85}
-            >
-              <Text style={[styles.primaryButtonLabel, { color: COLORS.accent }]}>
-                Load 3 items
-              </Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            style={[styles.primaryButton, { height: 44, marginTop: SPACING.xs }]}
+            onPress={() => router.push('/shop')}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.primaryButtonLabel}>Scan items</Text>
+          </TouchableOpacity>
         </View>
       )}
 

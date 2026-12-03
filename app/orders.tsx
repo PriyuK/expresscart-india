@@ -6,12 +6,12 @@ import {
   TouchableOpacity,
   ScrollView,
   RefreshControl,
-  Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import QRCode from 'react-native-qrcode-svg';
 import { ChevronDown, ChevronUp, ShoppingBag, Printer } from 'lucide-react-native';
 import { useCartStore, ExitPassPayload } from '../store/useCartStore';
+import ProductThumb from '../components/ProductThumb';
 import { callRazorpayApi } from '../utils/apiClient';
 import {
   computeGstBreakdown,
@@ -27,7 +27,6 @@ import {
   RADIUS,
   ICON,
   TOUCH_TARGET,
-  getProductImage,
   formatCleanStoreName,
   buildCompactExitPassQrString,
 } from '../theme/tokens';
@@ -321,10 +320,14 @@ export default function OrdersScreen() {
                             idx > 0 && styles.invoiceItemBorder,
                           ]}
                         >
-                          <Image
-                            source={{ uri: getProductImage(item.barcode) }}
-                            style={styles.itemThumb}
-                            resizeMode="cover"
+                          <ProductThumb
+                            barcode={item.barcode}
+                            imageUrl={item.imageUrl}
+                            brand={item.brand}
+                            name={item.name}
+                            size={36}
+                            colors={COLORS}
+                            backgroundColor={COLORS.background}
                           />
                           <View style={{ flex: 1, minWidth: 0 }}>
                             <Text

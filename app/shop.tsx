@@ -7,7 +7,6 @@ import {
   FlatList,
   TextInput,
   ScrollView,
-  Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -23,6 +22,7 @@ import {
   Users,
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
+import ProductThumb from '../components/ProductThumb';
 import { useCartStore } from '../store/useCartStore';
 import { CartWatchEvent } from '../utils/cartWatchCv';
 import {
@@ -40,7 +40,6 @@ import {
   RADIUS,
   ICON,
   TOUCH_TARGET,
-  getProductImage,
 } from '../theme/tokens';
 
 const EXPRESS_BASKET_LIMIT = 25;
@@ -50,7 +49,7 @@ export default function ShopScreen() {
   const {
     isDarkMode,
     catalogCache,
-    importOpenSourceProducts,
+    lookupAndAddBarcodeLive,
     items,
     familySecondaryItems,
     activeCartSlot,
@@ -78,8 +77,6 @@ export default function ShopScreen() {
   const [activeTab, setActiveTab] = useState<'cart' | 'catalog'>('cart');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
-  const [importingCatalog, setImportingCatalog] = useState(false);
-  const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -110,12 +107,30 @@ export default function ShopScreen() {
     return map;
   }, [catalogCache]);
 
-  const handleBarcodeScan = (barcode: string) => {
+  const handleBarcodeScan = async (barcode: string) => {
+    const clean = String(barcode || '').trim();
+    if (!clean) return;
     setIsRollingSleep(false);
-    const ok = addItemByBarcode(barcode);
+
+    let ok = addItemByBarcode(clean);
+    let resolvedSource = 'LOCAL_CACHE';
+
+    if (!ok) {
+      setScanBanner({
+        type: 'success',
+        text: `Checking store & Indian barcode registry for ${clean}...`,
+      });
+      const liveRes = await lookupAndAddBarcodeLive(clean);
+      ok = liveRes.ok;
+      resolvedSource = liveRes.source || 'OPEN_FACTS_LIVE';
+    }
+
     if (ok) {
       const added = useCartStore.getState().lastScannedItem;
-      const cat = added ? catalogByBarcode[added.barcode] : undefined;
+      const cat = added
+        ? useCartStore.getState().catalogCache.find((p) => p.barcode === added.barcode) ||
+          catalogByBarcode[added.barcode]
+        : undefined;
       if (added) {
         setLastScannedProduct({
           barcode: added.barcode,
@@ -128,12 +143,14 @@ export default function ShopScreen() {
       }
       setScanBanner({
         type: 'success',
-        text: `Added ${added?.name ?? barcode} · ₹${added?.storePrice ?? ''}`,
+        text: `Added ${added?.name ?? clean} · ₹${added?.storePrice ?? ''}${
+          resolvedSource === 'OPEN_FACTS_LIVE' ? ' (live registry)' : ''
+        }`,
       });
     } else {
       setScanBanner({
         type: 'error',
-        text: `Item ${barcode} not found`,
+        text: `Barcode ${clean} not found — ask store staff to add it`,
       });
     }
   };
@@ -483,7 +500,6 @@ export default function ShopScreen() {
                 const catalogInfo = catalogByBarcode[item.barcode];
                 const unit =
                   item.unit || catalogInfo?.unit || `${item.weightGrams} g`;
-                const imageUri = getProductImage(item.barcode);
 
                 const { promoDiscount, promoAppliedText, upsellHint } =
                   calculateOfflinePromoDiscount(
@@ -501,10 +517,14 @@ export default function ShopScreen() {
 
                 return (
                   <View style={styles.itemCard}>
-                    <Image
-                      source={{ uri: imageUri }}
-                      style={styles.itemThumb}
-                      resizeMode="cover"
+                    <ProductThumb
+                      barcode={item.barcode}
+                      imageUrl={item.imageUrl || catalogInfo?.imageUrl}
+                      brand={item.brand || catalogInfo?.brand}
+                      name={item.name}
+                      size={56}
+                      colors={COLORS}
+                      backgroundColor={COLORS.background}
                     />
 
                     <View style={styles.itemInfo}>
@@ -602,29 +622,6 @@ export default function ShopScreen() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.categoryScroll}
               >
-                <TouchableOpacity
-                  style={[
-                    styles.catPill,
-                    { backgroundColor: COLORS.tagBg, borderColor: COLORS.accent },
-                  ]}
-                  disabled={importingCatalog}
-                  onPress={async () => {
-                    setImportingCatalog(true);
-                    setImportFeedback(null);
-                    const result = await importOpenSourceProducts('dummyjson');
-                    setImportingCatalog(false);
-                    setImportFeedback(
-                      result.ok
-                        ? `Imported ${result.importedCount} demo products`
-                        : result.error || 'Import failed'
-                    );
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[styles.catPillText, { color: COLORS.accent }]}>
-                    {importingCatalog ? 'Importing...' : '+ Load DummyJSON items'}
-                  </Text>
-                </TouchableOpacity>
                 {STORE_CATEGORIES.map((cat) => {
                   const active = cat === selectedCategory;
                   return (
@@ -646,18 +643,6 @@ export default function ShopScreen() {
                   );
                 })}
               </ScrollView>
-              {importFeedback && (
-                <Text
-                  style={{
-                    color: COLORS.textSecondary,
-                    fontSize: TYPOGRAPHY.captionSize,
-                    paddingHorizontal: SPACING.page,
-                    paddingTop: 4,
-                  }}
-                >
-                  {importFeedback}
-                </Text>
-              )}
             </View>
 
             <FlatList
@@ -667,14 +652,17 @@ export default function ShopScreen() {
               renderItem={({ item }) => {
                 const qty = qtyByBarcode[item.barcode] || 0;
                 const unitSave = Math.max(0, item.mrp - item.storePrice);
-                const imageUri = getProductImage(item.barcode, item.imageUrl);
 
                 return (
                   <View style={styles.itemCard}>
-                    <Image
-                      source={{ uri: imageUri }}
-                      style={styles.itemThumb}
-                      resizeMode="cover"
+                    <ProductThumb
+                      barcode={item.barcode}
+                      imageUrl={item.imageUrl}
+                      brand={item.brand}
+                      name={item.name}
+                      size={56}
+                      colors={COLORS}
+                      backgroundColor={COLORS.background}
                     />
 
                     <View style={styles.itemInfo}>
