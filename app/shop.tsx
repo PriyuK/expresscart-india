@@ -791,7 +791,7 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     flex: 1,
   },
   scannerSection: {
-    height: 196,
+    height: 264,
     position: 'relative',
     backgroundColor: COLORS.surface,
   },
