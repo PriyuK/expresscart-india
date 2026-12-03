@@ -13,8 +13,6 @@ import * as WebBrowser from 'expo-web-browser';
 import * as ExpoLinking from 'expo-linking';
 import QRCode from 'react-native-qrcode-svg';
 import {
-  CreditCard,
-  Check,
   Printer,
   Clock,
   AlertCircle,
@@ -903,8 +901,8 @@ export default function CheckoutScreen() {
         </View>
       </View>
 
-      {/* Payment Method Selection OR Assisted Counter Checkout */}
-      {isForcedCounterCheckout ? (
+      {/* Assisted Counter Checkout Notice (only when required) */}
+      {isForcedCounterCheckout && (
         <View style={styles.surfaceCard}>
           <Text style={styles.sectionTitle}>Assisted counter checkout</Text>
           <Text style={styles.pageBody}>
@@ -913,40 +911,93 @@ export default function CheckoutScreen() {
             scanned items in one scan.
           </Text>
         </View>
-      ) : (
-        <View style={styles.paymentSection}>
-          <Text style={styles.sectionTitle}>Pay securely</Text>
+      )}
 
-          <View style={styles.surfaceListCard}>
-            <View style={styles.paymentOptionRow}>
-              <CreditCard
-                size={ICON.size}
-                color={COLORS.accent}
-                strokeWidth={ICON.strokeWidth}
-              />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text
-                  style={[
-                    styles.paymentOptionLabel,
-                    styles.paymentOptionLabelSelected,
-                  ]}
-                >
-                  Razorpay Checkout
-                </Text>
-                <Text style={styles.paymentOptionSub}>
-                  UPI (GPay, PhonePe, Paytm) · Cards & NetBanking
-                </Text>
-              </View>
-              <Check
-                size={ICON.size}
-                color={COLORS.accent}
-                strokeWidth={ICON.strokeWidth}
-              />
-            </View>
+      {/* Scanned Items Review List before Paying */}
+      {combinedItems.length > 0 && (
+        <View style={styles.itemsSummaryCard}>
+          <View style={styles.itemsHeaderRow}>
+            <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+              Items in your cart ({totalItemCount})
+            </Text>
+            <TouchableOpacity
+              style={styles.editCartLink}
+              onPress={() => router.push('/shop')}
+              activeOpacity={0.75}
+            >
+              <Text style={styles.editCartLinkText}>Edit cart</Text>
+            </TouchableOpacity>
           </View>
 
-          {walletError && <Text style={styles.errorText}>{walletError}</Text>}
+          {combinedItems.map((item, idx) => {
+            const catMatch =
+              catalogCache.find((p) => p.barcode === item.barcode) ||
+              CATALOG_BY_BARCODE[item.barcode];
+            const { promoDiscount, promoAppliedText } =
+              calculateOfflinePromoDiscount(
+                {
+                  storePrice: item.storePrice,
+                  offerType: item.offerType || catMatch?.offerType,
+                },
+                item.quantity
+              );
+            const lineTotal =
+              item.storePrice * item.quantity - promoDiscount;
+            const lineMrp = item.mrp * item.quantity;
+            const priceSource = item.priceSource || catMatch?.priceSource;
+            const unitLabel = item.unit || `${item.weightGrams} g`;
+
+            return (
+              <View
+                key={`${item.cartSlot || 1}-${item.barcode}`}
+                style={[
+                  styles.receiptItemRow,
+                  idx > 0 && styles.receiptItemDivider,
+                ]}
+              >
+                <ProductThumb
+                  barcode={item.barcode}
+                  imageUrl={item.imageUrl || catMatch?.imageUrl}
+                  brand={item.brand || catMatch?.brand}
+                  name={item.name}
+                  size={40}
+                  colors={COLORS}
+                  backgroundColor={COLORS.background}
+                />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.receiptItemName} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text style={styles.receiptItemSub} numberOfLines={1}>
+                    Qty {item.quantity} · {unitLabel}
+                    {item.cartSlot === 2 ? ' · Cart #2' : ''}
+                    {priceSource === 'ESTIMATED' ? ' · Est. price' : ''}
+                  </Text>
+                  {promoAppliedText ? (
+                    <Text
+                      style={[styles.receiptItemSub, { color: COLORS.accent }]}
+                      numberOfLines={1}
+                    >
+                      {promoAppliedText}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={styles.receiptPriceCol}>
+                  <Text style={styles.receiptItemPrice}>₹{lineTotal}</Text>
+                  {lineMrp > lineTotal && (
+                    <Text style={styles.receiptOldPrice}>₹{lineMrp}</Text>
+                  )}
+                </View>
+              </View>
+            );
+          })}
         </View>
+      )}
+
+      {walletError && (
+        <Text style={[styles.errorText, { marginBottom: SPACING.md }]}>
+          {walletError}
+        </Text>
       )}
 
       {!isForcedCounterCheckout &&
@@ -996,10 +1047,16 @@ export default function CheckoutScreen() {
             : !sessionToken || !userProfile?.isVerified
             ? `Sign in to pay ₹${totalPrice}`
             : isProcessingPayment
-            ? 'Opening Razorpay Checkout...'
-            : `Pay ₹${totalPrice} via Razorpay`}
+            ? 'Opening payment gateway...'
+            : `Pay ₹${totalPrice}`}
         </Text>
       </TouchableOpacity>
+
+      {!isForcedCounterCheckout && (
+        <Text style={styles.gatewayCaption}>
+          UPI (GPay, PhonePe, Paytm), Cards &amp; NetBanking · Secured by Razorpay
+        </Text>
+      )}
 
       <TouchableOpacity
         style={styles.secondaryTextLink}
@@ -1354,5 +1411,38 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontSize: TYPOGRAPHY.captionSize,
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.accent,
+  },
+  itemsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: SPACING.sm,
+  },
+  editCartLink: {
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.xs,
+  },
+  editCartLinkText: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightSemibold,
+    color: COLORS.accent,
+  },
+  receiptPriceCol: {
+    alignItems: 'flex-end',
+  },
+  receiptOldPrice: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    color: COLORS.textSecondary,
+    textDecorationLine: 'line-through',
+  },
+  gatewayCaption: {
+    fontFamily: FONTS.sans,
+    fontSize: TYPOGRAPHY.captionSize,
+    fontWeight: TYPOGRAPHY.weightRegular,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+    marginTop: SPACING.sm,
   },
 });
