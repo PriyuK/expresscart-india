@@ -158,7 +158,7 @@ export async function callBackendApiWithResult<T = any>(
     query: options?.query,
     body: options?.body,
     localTimeoutMs: 5000,
-    remoteTimeoutMs: 12000,
+    remoteTimeoutMs: 20000,
   });
 }
 

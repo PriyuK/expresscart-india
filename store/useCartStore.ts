@@ -1971,6 +1971,15 @@ export const useCartStore = create<CartState>()(
     {
       name: 'expresscart-india-storage',
       storage: createJSONStorage(() => AsyncStorage),
+      partialize: (state) => ({
+        ...state,
+        catalogCache: Array.isArray(state.catalogCache)
+          ? state.catalogCache.slice(0, 120)
+          : [],
+        orderHistory: Array.isArray(state.orderHistory)
+          ? state.orderHistory.slice(0, 20)
+          : [],
+      }),
       onRehydrateStorage: () => (state) => {
         setApiAuthToken(state?.sessionToken || null);
       },

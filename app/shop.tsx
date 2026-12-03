@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   TextInput,
   ScrollView,
+  ActivityIndicator,
   NativeSyntheticEvent,
   NativeScrollEvent,
 } from 'react-native';
@@ -55,6 +56,7 @@ export default function ShopScreen() {
   const {
     isDarkMode,
     catalogCache,
+    syncStoreCatalogApi,
     lookupAndAddBarcodeLive,
     items,
     familySecondaryItems,
@@ -84,6 +86,8 @@ export default function ShopScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [visibleCatalogCount, setVisibleCatalogCount] = useState(30);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogSyncError, setCatalogSyncError] = useState<string | null>(null);
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -99,6 +103,26 @@ export default function ShopScreen() {
     packageColorName?: string;
     scannedAt: number;
   } | null>(null);
+
+  const loadCatalog = useCallback(async () => {
+    if (isOfflineDeadZone) return;
+    const isCurrentlyEmpty = useCartStore.getState().catalogCache.length === 0;
+    if (isCurrentlyEmpty) {
+      setCatalogLoading(true);
+    }
+    setCatalogSyncError(null);
+    const res = await syncStoreCatalogApi();
+    setCatalogLoading(false);
+    if (!res.ok && useCartStore.getState().catalogCache.length === 0) {
+      setCatalogSyncError(
+        res.error || 'Could not reach the store catalog. Check your connection.'
+      );
+    }
+  }, [isOfflineDeadZone, syncStoreCatalogApi]);
+
+  useEffect(() => {
+    void loadCatalog();
+  }, [loadCatalog]);
 
   useEffect(() => {
     if (!familySession?.isActive || isOfflineDeadZone) return;
@@ -660,10 +684,47 @@ export default function ShopScreen() {
             <View style={styles.itemsListSection}>
               {paginatedCatalog.length === 0 ? (
                 <View style={styles.emptyCartBox}>
-                  <Text style={styles.emptyCartTitle}>No matching items</Text>
-                  <Text style={styles.emptyCartSub}>
-                    Try another search term or switch category.
-                  </Text>
+                  {catalogLoading ? (
+                    <>
+                      <ActivityIndicator
+                        size="small"
+                        color={COLORS.accent}
+                        style={{ marginBottom: SPACING.sm }}
+                      />
+                      <Text style={styles.emptyCartTitle}>
+                        Loading store items...
+                      </Text>
+                      <Text style={styles.emptyCartSub}>
+                        Syncing live products and prices for this store.
+                      </Text>
+                    </>
+                  ) : catalogCache.length === 0 ? (
+                    <>
+                      <Text style={styles.emptyCartTitle}>
+                        Couldn&apos;t load store items
+                      </Text>
+                      <Text style={styles.emptyCartSub}>
+                        {catalogSyncError ||
+                          'Check your internet connection and try again.'}
+                      </Text>
+                      <TouchableOpacity
+                        style={styles.browseLinkBtn}
+                        onPress={() => void loadCatalog()}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.browseLinkText}>Reload items</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.emptyCartTitle}>
+                        No matching items
+                      </Text>
+                      <Text style={styles.emptyCartSub}>
+                        Try another search term or switch category.
+                      </Text>
+                    </>
+                  )}
                 </View>
               ) : (
                 paginatedCatalog.map((item) => {
