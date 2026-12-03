@@ -25,6 +25,7 @@ import ScannerView from '../components/ScannerView';
 import ProductThumb from '../components/ProductThumb';
 import { useCartStore } from '../store/useCartStore';
 import { CartWatchEvent } from '../utils/cartWatchCv';
+import { playScanErrorTone, unlockScannerAudio } from '../utils/scannerAudio';
 import {
   STORE_CATEGORIES,
   CATALOG_BY_BARCODE,
@@ -110,6 +111,7 @@ export default function ShopScreen() {
   const handleBarcodeScan = async (barcode: string) => {
     const clean = String(barcode || '').trim();
     if (!clean) return;
+    unlockScannerAudio();
     setIsRollingSleep(false);
 
     let ok = addItemByBarcode(clean);
@@ -148,9 +150,10 @@ export default function ShopScreen() {
         }`,
       });
     } else {
+      playScanErrorTone();
       setScanBanner({
         type: 'error',
-        text: `Barcode ${clean} not found — ask store staff to add it`,
+        text: `Barcode ${clean} could not be matched — hold closer or ask store staff to add it`,
       });
     }
   };

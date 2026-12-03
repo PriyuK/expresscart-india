@@ -6,14 +6,25 @@ import {
   TouchableOpacity,
   TextInput,
 } from 'react-native';
-import { Html5Qrcode } from 'html5-qrcode';
-import { Camera, ScanLine } from 'lucide-react-native';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import {
+  Camera,
+  ScanLine,
+  AlertTriangle,
+  Flashlight,
+  FlashlightOff,
+} from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
   analyzeVideoFrame,
   comparePackageColors,
   CartWatchEvent,
 } from '../utils/cartWatchCv';
+import {
+  unlockScannerAudio,
+  playSuccessBeep,
+  playLensCoveredAlarm,
+} from '../utils/scannerAudio';
 import {
   ThemeColors,
   getThemeColors,
@@ -51,38 +62,8 @@ export interface ScannerViewProps {
 }
 
 const DEBOUNCE_MS = 1000;
-
-function play880HzBeep() {
-  try {
-    if (typeof window === 'undefined') return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-
-    gain.gain.setValueAtTime(0.16, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start();
-    osc.stop(ctx.currentTime + 0.14);
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 200);
-  } catch {
-    // Ignore audio context errors if browser blocked audio
-  }
-}
+const LENS_ALARM_REPEAT_MS = 4000;
+const TROUBLE_HINT_DELAY_MS = 5000;
 
 export default function ScannerView({
   onScan,
@@ -137,6 +118,8 @@ export default function ScannerView({
   lastScannedProductRef.current = lastScannedProduct;
   const cartItemCountRef = useRef(cartItemCount);
   cartItemCountRef.current = cartItemCount;
+  const cameraStartedAtRef = useRef<number>(0);
+  const lastAlarmPlayedRef = useRef<number>(0);
 
   const [flashActive, setFlashActive] = useState(false);
   const [cooldownActive, setCooldownActive] = useState(false);
@@ -144,9 +127,19 @@ export default function ScannerView({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [needsUserGesture, setNeedsUserGesture] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [scanHint, setScanHint] = useState<{
+    kind: 'low_light' | 'trouble';
+    text: string;
+  } | null>(null);
   const [cartWatchStatus, setCartWatchStatus] = useState<
     'idle' | 'watching' | 'covered' | 'motion'
   >('idle');
+
+  useEffect(() => {
+    unlockScannerAudio();
+  }, []);
 
   const triggerScan = useCallback(
     (data: string) => {
@@ -157,6 +150,7 @@ export default function ScannerView({
         return;
       }
       lastScannedTime.current = now;
+      setScanHint(null);
 
       if (onWakeScanner) {
         onWakeScanner();
@@ -171,7 +165,7 @@ export default function ScannerView({
         if (isMountedRef.current) setCooldownActive(false);
       }, DEBOUNCE_MS);
 
-      play880HzBeep();
+      playSuccessBeep();
       onScanRef.current(cleaned);
     },
     [onWakeScanner]
@@ -191,6 +185,9 @@ export default function ScannerView({
       scannerRef.current = null;
       if (isMountedRef.current) {
         setCameraStarted(false);
+        setTorchSupported(false);
+        setTorchOn(false);
+        setScanHint(null);
       }
     }
   }, []);
@@ -200,32 +197,101 @@ export default function ScannerView({
     const containerEl = document.getElementById(readerElementId);
     if (!containerEl) return;
 
+    unlockScannerAudio();
     await stopCamera();
     setCameraError(null);
     setNeedsUserGesture(false);
+    setScanHint(null);
 
     try {
-      const html5QrCode = new Html5Qrcode(readerElementId);
+      const formatsToSupport =
+        scanMode === 'qr'
+          ? [Html5QrcodeSupportedFormats.QR_CODE]
+          : [
+              Html5QrcodeSupportedFormats.EAN_13,
+              Html5QrcodeSupportedFormats.EAN_8,
+              Html5QrcodeSupportedFormats.UPC_A,
+              Html5QrcodeSupportedFormats.UPC_E,
+              Html5QrcodeSupportedFormats.CODE_128,
+              Html5QrcodeSupportedFormats.CODE_39,
+              Html5QrcodeSupportedFormats.ITF,
+              Html5QrcodeSupportedFormats.QR_CODE,
+            ];
+
+      const html5QrCode = new Html5Qrcode(readerElementId, {
+        verbose: false,
+        formatsToSupport,
+        useBarCodeDetectorIfSupported: true,
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: true,
+        },
+      });
       scannerRef.current = html5QrCode;
 
-      await html5QrCode.start(
-        { facingMode: 'environment' },
-        {
-          fps: 12,
-          qrbox:
-            scanMode === 'qr'
-              ? { width: 148, height: 148 }
-              : { width: 190, height: 68 },
-          aspectRatio: 1.777,
-        },
-        (decodedText) => {
-          triggerScan(decodedText);
-        },
-        () => {}
-      );
+      const qrboxFn = (viewfinderWidth: number, viewfinderHeight: number) => {
+        if (scanMode === 'qr') {
+          const size = Math.min(
+            Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.72),
+            200
+          );
+          return { width: Math.max(120, size), height: Math.max(120, size) };
+        }
+        return {
+          width: Math.max(180, Math.min(Math.floor(viewfinderWidth * 0.9), 340)),
+          height: Math.max(96, Math.min(Math.floor(viewfinderHeight * 0.7), 165)),
+        };
+      };
+
+      const startConfigBase = {
+        fps: 15,
+        qrbox: qrboxFn,
+        aspectRatio: 1.777,
+        disableFlip: false,
+      };
+
+      try {
+        await html5QrCode.start(
+          { facingMode: 'environment' },
+          {
+            ...startConfigBase,
+            videoConstraints: {
+              facingMode: 'environment',
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+          },
+          (decodedText) => {
+            triggerScan(decodedText);
+          },
+          () => {}
+        );
+      } catch {
+        await html5QrCode.start(
+          { facingMode: 'environment' },
+          startConfigBase,
+          (decodedText) => {
+            triggerScan(decodedText);
+          },
+          () => {}
+        );
+      }
 
       if (isMountedRef.current) {
+        cameraStartedAtRef.current = Date.now();
         setCameraStarted(true);
+        setTimeout(() => {
+          const videoEl = document
+            .getElementById(readerElementId)
+            ?.querySelector('video') as HTMLVideoElement | null;
+          const stream = videoEl?.srcObject as MediaStream | null;
+          const track = stream?.getVideoTracks?.()[0];
+          const caps = track?.getCapabilities?.() as
+            | (MediaTrackCapabilities & { torch?: boolean })
+            | undefined;
+          if (isMountedRef.current && caps?.torch) {
+            setTorchSupported(true);
+          }
+        }, 350);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -242,6 +308,26 @@ export default function ScannerView({
       }
     }
   }, [readerElementId, scanMode, stopCamera, triggerScan]);
+
+  const handleToggleTorch = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    const videoEl = document
+      .getElementById(readerElementId)
+      ?.querySelector('video') as HTMLVideoElement | null;
+    const stream = videoEl?.srcObject as MediaStream | null;
+    const track = stream?.getVideoTracks?.()[0];
+    if (!track || typeof track.applyConstraints !== 'function') return;
+
+    const nextTorch = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: nextTorch } as MediaTrackConstraintSet],
+      });
+      setTorchOn(nextTorch);
+    } catch {
+      setTorchSupported(false);
+    }
+  }, [readerElementId, torchOn]);
 
   const effectiveActiveScan = isScanning && !isRollingSleep;
 
@@ -264,10 +350,77 @@ export default function ScannerView({
     };
   }, [effectiveActiveScan, startCamera, stopCamera]);
 
-  // Live On-Device Camera Cart-Watch Computer Vision Loop
+  // Native Hardware BarcodeDetector Fast-Path Loop (improves 1D EAN-13 retail pouch scans)
   useEffect(() => {
     if (
-      !enableCartWatch ||
+      !cameraStarted ||
+      isRollingSleep ||
+      typeof window === 'undefined' ||
+      typeof document === 'undefined'
+    ) {
+      return;
+    }
+
+    const BarcodeDetectorCtor = (
+      window as unknown as {
+        BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+          detect: (
+            source: HTMLVideoElement
+          ) => Promise<Array<{ rawValue?: string }>>;
+        };
+      }
+    ).BarcodeDetector;
+
+    if (typeof BarcodeDetectorCtor !== 'function') {
+      return;
+    }
+
+    let detector: {
+      detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+    } | null = null;
+    try {
+      detector = new BarcodeDetectorCtor({
+        formats:
+          scanMode === 'qr'
+            ? ['qr_code']
+            : ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'],
+      });
+    } catch {
+      return;
+    }
+
+    let cancelled = false;
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (cancelled || busy || !detector) return;
+      const video = document
+        .getElementById(readerElementId)
+        ?.querySelector('video') as HTMLVideoElement | null;
+      if (!video || video.readyState < 2 || !video.videoWidth) return;
+
+      busy = true;
+      try {
+        const results = await detector.detect(video);
+        const match = results?.find((r) => Boolean(r?.rawValue?.trim()));
+        if (match?.rawValue && !cancelled) {
+          triggerScan(match.rawValue);
+        }
+      } catch {
+        // Ignore transient detector errors
+      } finally {
+        busy = false;
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [cameraStarted, isRollingSleep, readerElementId, scanMode, triggerScan]);
+
+  // Live On-Device Camera Cart-Watch CV + Lens-Covered Alarm + Scan Guidance Loop
+  useEffect(() => {
+    if (
       !cameraStarted ||
       scanMode !== 'barcode' ||
       typeof document === 'undefined'
@@ -276,6 +429,7 @@ export default function ScannerView({
       coveredStreakRef.current = 0;
       motionStreakRef.current = 0;
       setCartWatchStatus('idle');
+      setScanHint(null);
       return;
     }
 
@@ -293,13 +447,18 @@ export default function ScannerView({
 
       const now = Date.now();
 
-      // 1. Lens Covered / Obstructed Check
+      // 1. Lens Covered / Obstructed Check + Repeating Audible Alarm
       if (analysis.isCovered) {
         coveredStreakRef.current += 1;
         motionStreakRef.current = 0;
-        if (coveredStreakRef.current >= 4) {
+        if (coveredStreakRef.current >= 3) {
           setCartWatchStatus('covered');
-          if (now - lastCoveredEmitRef.current > 15000) {
+          setScanHint(null);
+          if (now - lastAlarmPlayedRef.current >= LENS_ALARM_REPEAT_MS) {
+            lastAlarmPlayedRef.current = now;
+            playLensCoveredAlarm();
+          }
+          if (enableCartWatch && now - lastCoveredEmitRef.current > 12000) {
             lastCoveredEmitRef.current = now;
             onCartWatchEventRef.current?.({
               type: 'CAMERA_COVERED',
@@ -311,6 +470,28 @@ export default function ScannerView({
       }
 
       coveredStreakRef.current = 0;
+
+      // Low-light / Unreadable barcode helpful guidance
+      const idleSinceMs =
+        now - Math.max(cameraStartedAtRef.current, lastScannedTime.current);
+      if (analysis.meanLuma < 52) {
+        setScanHint({
+          kind: 'low_light',
+          text: 'Low light — move to brighter light or turn on flash',
+        });
+      } else if (idleSinceMs >= TROUBLE_HINT_DELAY_MS) {
+        setScanHint({
+          kind: 'trouble',
+          text: "Can't read barcode yet — hold flat 15–20 cm away or type digits below",
+        });
+      } else {
+        setScanHint(null);
+      }
+
+      if (!enableCartWatch) {
+        setCartWatchStatus('watching');
+        return;
+      }
 
       // 2. Post-Scan Package Color Anti-Swap Check (0.9s - 4.5s after barcode scan)
       const recentScan = lastScannedProductRef.current;
@@ -441,7 +622,8 @@ export default function ScannerView({
             style={styles.enableCameraBtn}
             activeOpacity={0.85}
             onPress={() => {
-              play880HzBeep();
+              unlockScannerAudio();
+              playSuccessBeep();
               startCamera();
             }}
           >
@@ -465,10 +647,10 @@ export default function ScannerView({
             styles.liveHud,
             !showManualEntry && styles.fullHeightLayer,
           ]}
-          pointerEvents="none"
+          pointerEvents="box-none"
         >
           {enableCartWatch && (
-            <View style={styles.cartWatchBadge}>
+            <View style={styles.cartWatchBadge} pointerEvents="none">
               <View
                 style={[
                   styles.cartWatchDot,
@@ -485,16 +667,69 @@ export default function ScannerView({
               </Text>
             </View>
           )}
-          <View
-            style={[
-              styles.reticle,
-              scanMode === 'qr' && styles.reticleQr,
-              flashActive && styles.reticleFlash,
-            ]}
-          />
-          <Text style={styles.liveHudText} numberOfLines={1}>
-            {cooldownActive ? resolvedCooldownLabel : resolvedHudPrompt}
-          </Text>
+
+          {torchSupported && (
+            <TouchableOpacity
+              style={styles.torchBtn}
+              onPress={handleToggleTorch}
+              activeOpacity={0.8}
+              accessibilityLabel={torchOn ? 'Turn flash off' : 'Turn flash on'}
+            >
+              {torchOn ? (
+                <FlashlightOff
+                  size={16}
+                  color={COLORS.white}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              ) : (
+                <Flashlight
+                  size={16}
+                  color={COLORS.white}
+                  strokeWidth={ICON.strokeWidth}
+                />
+              )}
+              <Text style={styles.torchBtnText}>
+                {torchOn ? 'Flash on' : 'Flash'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {cartWatchStatus === 'covered' ? (
+            <View style={styles.coveredAlarmOverlay} pointerEvents="none">
+              <AlertTriangle
+                size={30}
+                color={COLORS.white}
+                strokeWidth={ICON.strokeWidth}
+              />
+              <Text style={styles.coveredAlarmTitle}>Camera lens covered</Text>
+              <Text style={styles.coveredAlarmSub}>
+                Uncover the camera lens to continue scanning
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.hudCenterGroup} pointerEvents="none">
+              <View
+                style={[
+                  styles.reticle,
+                  scanMode === 'qr' && styles.reticleQr,
+                  flashActive && styles.reticleFlash,
+                ]}
+              />
+              <Text
+                style={[
+                  styles.liveHudText,
+                  scanHint && styles.liveHudTextWarn,
+                ]}
+                numberOfLines={2}
+              >
+                {cooldownActive
+                  ? resolvedCooldownLabel
+                  : scanHint
+                  ? scanHint.text
+                  : resolvedHudPrompt}
+              </Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -614,11 +849,17 @@ const createStyles = (COLORS: ThemeColors) =>
       gap: SPACING.sm,
     },
     reticle: {
-      width: 196,
-      height: 64,
+      width: 248,
+      height: 108,
       borderRadius: RADIUS.card,
       borderWidth: 1.5,
       borderColor: COLORS.white,
+    },
+    hudCenterGroup: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: SPACING.sm,
+      paddingHorizontal: SPACING.page,
     },
     reticleQr: {
       width: 148,
@@ -634,10 +875,61 @@ const createStyles = (COLORS: ThemeColors) =>
       fontSize: TYPOGRAPHY.captionSize,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.white,
-      backgroundColor: 'rgba(17, 24, 39, 0.65)',
+      backgroundColor: 'rgba(17, 24, 39, 0.72)',
       paddingHorizontal: SPACING.md,
       paddingVertical: SPACING.xs,
       borderRadius: RADIUS.full,
+      textAlign: 'center',
+      maxWidth: 320,
+    },
+    liveHudTextWarn: {
+      backgroundColor: 'rgba(180, 83, 9, 0.9)',
+      fontWeight: TYPOGRAPHY.weightSemibold,
+    },
+    torchBtn: {
+      position: 'absolute',
+      top: SPACING.md,
+      right: SPACING.md,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: 'rgba(17, 24, 39, 0.76)',
+      paddingHorizontal: SPACING.sm,
+      paddingVertical: 6,
+      borderRadius: RADIUS.full,
+      minHeight: 32,
+    },
+    torchBtnText: {
+      fontFamily: FONTS.sans,
+      fontSize: 11,
+      fontWeight: TYPOGRAPHY.weightSemibold,
+      color: COLORS.white,
+    },
+    coveredAlarmOverlay: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      backgroundColor: 'rgba(185, 28, 28, 0.9)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: SPACING.page,
+      gap: SPACING.xs,
+    },
+    coveredAlarmTitle: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.sectionHeadingSize,
+      fontWeight: TYPOGRAPHY.weightSemibold,
+      color: COLORS.white,
+      textAlign: 'center',
+    },
+    coveredAlarmSub: {
+      fontFamily: FONTS.sans,
+      fontSize: TYPOGRAPHY.captionSize,
+      fontWeight: TYPOGRAPHY.weightRegular,
+      color: COLORS.white,
+      textAlign: 'center',
     },
     cartWatchBadge: {
       position: 'absolute',

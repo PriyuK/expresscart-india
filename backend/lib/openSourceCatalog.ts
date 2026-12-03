@@ -1,5 +1,11 @@
 import { BackendCatalogItem } from '../db/seedData';
 
+export type IndiaCatalogSyncBatch =
+  | 'essentials'
+  | 'groceries'
+  | 'personal_household'
+  | 'all';
+
 type OpenFactsSourceKind = 'food' | 'beauty' | 'products';
 
 const PALETTE = [
@@ -149,10 +155,34 @@ function mapToHypermarketCategory(
     lower.includes('instant') ||
     lower.includes('soup') ||
     lower.includes('oats') ||
+    lower.includes('muesli') ||
     lower.includes('cornflakes') ||
+    lower.includes('upma') ||
+    lower.includes('idli') ||
     lower.includes('ready')
   ) {
     return 'Instant Food';
+  }
+  if (
+    lower.includes('atta') ||
+    lower.includes('flour') ||
+    lower.includes('wheat') ||
+    lower.includes('rice') ||
+    lower.includes('basmati') ||
+    lower.includes('dal') ||
+    lower.includes('lentil') ||
+    lower.includes('pulses') ||
+    lower.includes('besan') ||
+    lower.includes('poha') ||
+    lower.includes('suji') ||
+    lower.includes('sooji') ||
+    lower.includes('maida') ||
+    lower.includes('sugar') ||
+    lower.includes('jaggery') ||
+    lower.includes('chana') ||
+    lower.includes('rajma')
+  ) {
+    return 'Staples & Grains';
   }
   if (
     lower.includes('biscuit') ||
@@ -336,7 +366,12 @@ function mapOpenFactsProductToCatalogItem(
 ): BackendCatalogItem | null {
   const barcode = String(raw?.code || '').replace(/\D/g, '').trim();
   const rawName = String(raw?.product_name || raw?.product_name_en || '').trim();
-  if (!/^\d{8,14}$/.test(barcode) || rawName.length < 3) {
+  if (
+    !/^\d{8,14}$/.test(barcode) ||
+    rawName.length < 3 ||
+    rawName === barcode ||
+    !/[a-zA-Z]{2,}/.test(rawName)
+  ) {
     return null;
   }
 
@@ -386,24 +421,46 @@ function mapOpenFactsProductToCatalogItem(
   };
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<any> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': USER_AGENT,
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} from ${url}`);
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchJsonWithRetry(
+  url: string,
+  timeoutMs: number,
+  retries = 1
+): Promise<any> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': USER_AGENT,
+        },
+        signal: controller.signal,
+      });
+      if ((res.status === 503 || res.status === 429) && attempt < retries) {
+        clearTimeout(timer);
+        await sleepMs(600);
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${url}`);
+      }
+      return await res.json();
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await sleepMs(400);
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastError || new Error(`Failed to fetch ${url}`);
 }
 
 async function fetchFirstWorkingJson(
@@ -413,7 +470,7 @@ async function fetchFirstWorkingJson(
   let lastError: any;
   for (const url of urls) {
     try {
-      return await fetchJsonWithTimeout(url, timeoutMs);
+      return await fetchJsonWithRetry(url, timeoutMs, 1);
     } catch (err) {
       lastError = err;
     }
@@ -421,57 +478,129 @@ async function fetchFirstWorkingJson(
   throw lastError || new Error('All catalog endpoints failed');
 }
 
+async function runPacedRequests(
+  tasks: Array<{ kind: OpenFactsSourceKind; urls: string[] }>,
+  concurrency = 2,
+  timeoutMs = 9000
+): Promise<Array<{ kind: OpenFactsSourceKind; data: any }>> {
+  const results: Array<{ kind: OpenFactsSourceKind; data: any }> = [];
+  for (let i = 0; i < tasks.length; i += concurrency) {
+    const chunk = tasks.slice(i, i + concurrency);
+    const settled = await Promise.allSettled(
+      chunk.map(async (t) => ({
+        kind: t.kind,
+        data: await fetchFirstWorkingJson(t.urls, timeoutMs),
+      }))
+    );
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        results.push(outcome.value);
+      }
+    }
+    if (i + concurrency < tasks.length) {
+      await sleepMs(220);
+    }
+  }
+  return results;
+}
+
 /**
- * Fetches real multi-category Indian retail products (Food, Beverages, Snacks,
- * Personal Care, Household Cleaning, Health & Wellness, General) directly from
- * Open Food Facts India, Open Beauty Facts India, and Open Products Facts India.
+ * Fetches real multi-category Indian retail products (Food, Staples, Dairy, Beverages,
+ * Snacks, Personal Care, Household Cleaning, Health & Wellness, Home & General)
+ * directly from Open Food Facts India, Open Beauty Facts India, and Open Products Facts India.
  */
-export async function fetchRealIndiaHypermarketCatalog(): Promise<BackendCatalogItem[]> {
+export async function fetchRealIndiaHypermarketCatalog(
+  batch: IndiaCatalogSyncBatch = 'all'
+): Promise<BackendCatalogItem[]> {
   const fields =
     'code,product_name,brands,quantity,product_quantity,categories_tags,image_front_small_url';
 
-  const requests: Array<{ kind: OpenFactsSourceKind; urls: string[] }> = [
-    {
-      kind: 'food',
-      urls: [
-        `https://in.openfoodfacts.org/api/v2/search?page_size=70&sort_by=unique_scans_n&fields=${fields}`,
-        `https://world.openfoodfacts.org/api/v2/search?countries_tags_en=india&page_size=50&sort_by=unique_scans_n&fields=${fields}`,
-      ],
-    },
-    {
-      kind: 'beauty',
-      urls: [
-        `https://world.openbeautyfacts.org/api/v2/search?countries_tags_en=india&page_size=40&sort_by=unique_scans_n&fields=${fields}`,
-        `https://in.openbeautyfacts.org/api/v2/search?page_size=40&sort_by=unique_scans_n&fields=${fields}`,
-      ],
-    },
-    {
-      kind: 'products',
-      urls: [
-        `https://world.openproductsfacts.org/api/v2/search?countries_tags_en=india&page_size=40&sort_by=unique_scans_n&fields=${fields}`,
-        `https://in.openproductsfacts.org/api/v2/search?page_size=40&sort_by=unique_scans_n&fields=${fields}`,
-      ],
-    },
+  const essentialTerms = [
+    'tata salt',
+    'aashirvaad',
+    'amul',
+    'maggi',
+    'fortune',
+    'britannia',
+    'parle',
+    'haldiram',
+    'dabur',
+    'kissan',
+    'mdh',
+    'saffola',
+    'cadbury',
+    'tata tea',
+    'surf excel',
+    'colgate',
   ];
 
-  const settled = await Promise.allSettled(
-    requests.map(async (r) => ({
-      kind: r.kind,
-      data: await fetchFirstWorkingJson(r.urls, 10000),
-    }))
+  const essentialTasks: Array<{ kind: OpenFactsSourceKind; urls: string[] }> =
+    essentialTerms.map((term) => ({
+      kind: term === 'surf excel' || term === 'colgate' ? 'products' : 'food',
+      urls: [
+        `https://in.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(term)}&search_simple=1&action=process&json=1&page_size=20&fields=${fields}`,
+        `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(term)}&countries_tags_en=india&search_simple=1&action=process&json=1&page_size=20&fields=${fields}`,
+      ],
+    }));
+
+  const groceryTasks: Array<{ kind: OpenFactsSourceKind; urls: string[] }> = [
+    1, 2, 3, 4,
+  ].map((page) => ({
+    kind: 'food' as OpenFactsSourceKind,
+    urls: [
+      `https://in.openfoodfacts.org/api/v2/search?page=${page}&page_size=100&sort_by=unique_scans_n&fields=${fields}`,
+      `https://world.openfoodfacts.org/api/v2/search?countries_tags_en=india&page=${page}&page_size=60&sort_by=unique_scans_n&fields=${fields}`,
+    ],
+  }));
+
+  const personalHouseholdTasks: Array<{ kind: OpenFactsSourceKind; urls: string[] }> = [
+    ...[1, 2, 3].map((page) => ({
+      kind: 'beauty' as OpenFactsSourceKind,
+      urls: [
+        `https://world.openbeautyfacts.org/api/v2/search?countries_tags_en=india&page=${page}&page_size=50&sort_by=unique_scans_n&fields=${fields}`,
+        `https://in.openbeautyfacts.org/api/v2/search?page=${page}&page_size=50&sort_by=unique_scans_n&fields=${fields}`,
+      ],
+    })),
+    ...[1, 2, 3].map((page) => ({
+      kind: 'products' as OpenFactsSourceKind,
+      urls: [
+        `https://world.openproductsfacts.org/api/v2/search?countries_tags_en=india&page=${page}&page_size=50&sort_by=unique_scans_n&fields=${fields}`,
+        `https://in.openproductsfacts.org/api/v2/search?page=${page}&page_size=50&sort_by=unique_scans_n&fields=${fields}`,
+      ],
+    })),
+  ];
+
+  let tasks: Array<{ kind: OpenFactsSourceKind; urls: string[] }> = [];
+  if (batch === 'essentials') {
+    tasks = essentialTasks;
+  } else if (batch === 'groceries') {
+    tasks = groceryTasks;
+  } else if (batch === 'personal_household') {
+    tasks = personalHouseholdTasks;
+  } else {
+    tasks = [
+      ...essentialTasks.slice(0, 6),
+      ...groceryTasks.slice(0, 2),
+      ...personalHouseholdTasks.slice(0, 4),
+    ];
+  }
+
+  const responses = await runPacedRequests(
+    tasks,
+    batch === 'essentials' ? 3 : 2,
+    8500
   );
 
   const byBarcode = new Map<string, BackendCatalogItem>();
   let idx = 0;
 
-  for (const outcome of settled) {
-    if (outcome.status !== 'fulfilled') continue;
-    const rawList: any[] = Array.isArray(outcome.value.data?.products)
-      ? outcome.value.data.products
+  for (const response of responses) {
+    const rawList: any[] = Array.isArray(response.data?.products)
+      ? response.data.products
       : [];
 
     for (const raw of rawList) {
-      const mapped = mapOpenFactsProductToCatalogItem(raw, outcome.value.kind, idx++);
+      const mapped = mapOpenFactsProductToCatalogItem(raw, response.kind, idx++);
       if (!mapped) continue;
 
       const existing = byBarcode.get(mapped.barcode);
@@ -501,12 +630,12 @@ export async function fetchRealIndiaHypermarketCatalog(): Promise<BackendCatalog
     return scoreB - scoreA;
   });
 
-  return allItems.slice(0, 140);
+  return allItems.slice(0, 500);
 }
 
 /**
  * Looks up any physical EAN-13 / EAN-8 / UPC barcode live across Open Food Facts,
- * Open Beauty Facts, and Open Products Facts in parallel.
+ * Open Beauty Facts, and Open Products Facts in parallel with dual-host fallback.
  */
 export async function lookupRealBarcodeLive(
   barcode: string
@@ -525,6 +654,10 @@ export async function lookupRealBarcodeLive(
       url: `https://in.openfoodfacts.org/api/v2/product/${clean}.json?fields=${fields}`,
     },
     {
+      kind: 'food',
+      url: `https://world.openfoodfacts.org/api/v2/product/${clean}.json?fields=${fields}`,
+    },
+    {
       kind: 'beauty',
       url: `https://world.openbeautyfacts.org/api/v2/product/${clean}.json?fields=${fields}`,
     },
@@ -537,7 +670,7 @@ export async function lookupRealBarcodeLive(
   const settled = await Promise.allSettled(
     targets.map(async (t) => ({
       kind: t.kind,
-      data: await fetchJsonWithTimeout(t.url, 6000),
+      data: await fetchJsonWithRetry(t.url, 6000, 1),
     }))
   );
 

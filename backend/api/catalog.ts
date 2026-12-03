@@ -14,6 +14,7 @@ import {
 import {
   fetchRealIndiaHypermarketCatalog,
   lookupRealBarcodeLive,
+  IndiaCatalogSyncBatch,
 } from '../lib/openSourceCatalog';
 import { requireStaffSession } from '../lib/auth';
 
@@ -128,18 +129,28 @@ export default async function handler(req: any, res: any) {
       typeof req.body === 'string'
         ? JSON.parse(req.body || '{}')
         : req.body || {};
-    const { action, product, replaceAll } = body;
+    const { action, product, replaceAll, batch } = body;
 
     if (
       action === 'sync-open-india-catalog' ||
       action === 'import-open-source'
     ) {
+      const validBatches = new Set<IndiaCatalogSyncBatch>([
+        'essentials',
+        'groceries',
+        'personal_household',
+        'all',
+      ]);
+      const resolvedBatch: IndiaCatalogSyncBatch = validBatches.has(batch)
+        ? batch
+        : 'all';
       try {
-        const imported = await fetchRealIndiaHypermarketCatalog();
+        const imported = await fetchRealIndiaHypermarketCatalog(resolvedBatch);
         await dbBulkUpsertProducts(imported, Boolean(replaceAll));
         const { products } = await dbGetCatalogAndStores();
         return res.status(200).json({
           ok: true,
+          batch: resolvedBatch,
           source: 'OPEN_FACTS_INDIA_MULTI',
           importedCount: imported.length,
           skuCount: products.length,
