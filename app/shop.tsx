@@ -4,9 +4,10 @@ import {
   Text,
   View,
   TouchableOpacity,
-  FlatList,
   TextInput,
   ScrollView,
+  NativeSyntheticEvent,
+  NativeScrollEvent,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -83,7 +84,6 @@ export default function ShopScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [visibleCatalogCount, setVisibleCatalogCount] = useState(30);
-  const [collapsedBarcodeInput, setCollapsedBarcodeInput] = useState('');
   const [scanBanner, setScanBanner] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -276,7 +276,15 @@ export default function ShopScreen() {
     [filteredCatalog, visibleCatalogCount]
   );
 
-  const isCameraCollapsed = activeTab === 'catalog' || !isScanning;
+  const handleMainScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (activeTab !== 'catalog' || visibleCatalogCount >= filteredCatalog.length) {
+      return;
+    }
+    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+    if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 320) {
+      setVisibleCatalogCount((c) => Math.min(filteredCatalog.length, c + 30));
+    }
+  };
 
   const cart1Count = items.reduce((sum, i) => sum + i.quantity, 0);
   const cart2Count = familySecondaryItems.reduce((sum, i) => sum + i.quantity, 0);
@@ -302,72 +310,29 @@ export default function ShopScreen() {
 
   return (
     <View style={styles.screen}>
-      {/* Calm Offline Notice — only when offline */}
-      {isOfflineDeadZone && (
-        <View style={styles.offlineBanner}>
-          <WifiOff
-            size={ICON.size}
-            color={COLORS.textSecondary}
-            strokeWidth={ICON.strokeWidth}
-          />
-          <Text style={styles.offlineBannerText}>
-            Offline mode · Prices and deals still work
-          </Text>
-        </View>
-      )}
-
-      {/* Top Viewfinder Section (auto-collapses on Browse or when paused) */}
-      {isCameraCollapsed ? (
-        <View style={styles.collapsedScannerBar}>
-          <TouchableOpacity
-            style={styles.openScannerChip}
-            onPress={() => {
-              setActiveTab('cart');
-              setIsScanning(true);
-            }}
-            activeOpacity={0.85}
-          >
-            <Camera
-              size={16}
-              color={COLORS.white}
+      <ScrollView
+        style={styles.mainScroll}
+        contentContainerStyle={styles.mainScrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={200}
+        onScroll={handleMainScroll}
+      >
+        {/* Calm Offline Notice — only when offline */}
+        {isOfflineDeadZone && (
+          <View style={styles.offlineBanner}>
+            <WifiOff
+              size={ICON.size}
+              color={COLORS.textSecondary}
               strokeWidth={ICON.strokeWidth}
             />
-            <Text style={styles.openScannerChipText}>Open scanner</Text>
-          </TouchableOpacity>
+            <Text style={styles.offlineBannerText}>
+              Offline mode · Prices and deals still work
+            </Text>
+          </View>
+        )}
 
-          <TextInput
-            style={styles.collapsedBarcodeInput}
-            value={collapsedBarcodeInput}
-            onChangeText={setCollapsedBarcodeInput}
-            placeholder="Type barcode..."
-            placeholderTextColor={COLORS.textSecondary}
-            onSubmitEditing={() => {
-              const code = collapsedBarcodeInput.trim();
-              if (!code) return;
-              setCollapsedBarcodeInput('');
-              void handleBarcodeScan(code);
-            }}
-            returnKeyType="done"
-          />
-
-          <TouchableOpacity
-            style={[
-              styles.collapsedAddBtn,
-              !collapsedBarcodeInput.trim() && { opacity: 0.4 },
-            ]}
-            disabled={!collapsedBarcodeInput.trim()}
-            onPress={() => {
-              const code = collapsedBarcodeInput.trim();
-              if (!code) return;
-              setCollapsedBarcodeInput('');
-              void handleBarcodeScan(code);
-            }}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.collapsedAddBtnText}>Add</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
+        {/* Top Viewfinder Section — always open and full-size */}
         <View style={styles.scannerSection}>
           <ScannerView
             onScan={handleBarcodeScan}
@@ -383,22 +348,27 @@ export default function ShopScreen() {
 
           <TouchableOpacity
             style={styles.cameraToggleBtn}
-            onPress={() => setIsScanning(false)}
+            onPress={() => setIsScanning((prev) => !prev)}
             activeOpacity={0.8}
             accessibilityRole="button"
-            accessibilityLabel="Collapse camera"
+            accessibilityLabel={isScanning ? 'Pause camera' : 'Resume camera'}
           >
-            <CameraOff
-              size={ICON.size}
-              color={COLORS.textPrimary}
-              strokeWidth={ICON.strokeWidth}
-            />
+            {isScanning ? (
+              <CameraOff
+                size={ICON.size}
+                color={COLORS.textPrimary}
+                strokeWidth={ICON.strokeWidth}
+              />
+            ) : (
+              <Camera
+                size={ICON.size}
+                color={COLORS.accent}
+                strokeWidth={ICON.strokeWidth}
+              />
+            )}
           </TouchableOpacity>
         </View>
-      )}
 
-      {/* Main Content Area */}
-      <View style={styles.cartSection}>
         {familySession?.isActive && (
           <View style={styles.familyStrip}>
             <View style={styles.cartSlotTabs}>
@@ -529,13 +499,8 @@ export default function ShopScreen() {
               </TouchableOpacity>
             </View>
           ) : (
-            <FlatList
-              style={styles.listFlex}
-              data={activeSlotItems}
-              keyExtractor={(item) => `${item.cartSlot || 1}-${item.barcode}`}
-              contentContainerStyle={styles.cartListContent}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => {
+            <View style={styles.itemsListSection}>
+              {activeSlotItems.map((item) => {
                 const catalogInfo = catalogByBarcode[item.barcode];
                 const unit =
                   item.unit || catalogInfo?.unit || `${item.weightGrams} g`;
@@ -555,7 +520,10 @@ export default function ShopScreen() {
                 const lineSaving = Math.max(0, lineMrp - lineTotal);
 
                 return (
-                  <View style={styles.itemCard}>
+                  <View
+                    key={`${item.cartSlot || 1}-${item.barcode}`}
+                    style={styles.itemCard}
+                  >
                     <ProductThumb
                       barcode={item.barcode}
                       imageUrl={item.imageUrl || catalogInfo?.imageUrl}
@@ -627,12 +595,12 @@ export default function ShopScreen() {
                     </View>
                   </View>
                 );
-              }}
-            />
+              })}
+            </View>
           )
         ) : (
           /* TAB 2: BROWSE ITEMS */
-          <View style={styles.catalogBrowserWrapper}>
+          <View>
             <View style={styles.searchBarRow}>
               <Search
                 size={ICON.size}
@@ -689,127 +657,120 @@ export default function ShopScreen() {
               </ScrollView>
             </View>
 
-            <FlatList
-              style={styles.listFlex}
-              data={paginatedCatalog}
-              keyExtractor={(item) => item.barcode}
-              contentContainerStyle={styles.cartListContent}
-              keyboardShouldPersistTaps="handled"
-              initialNumToRender={12}
-              maxToRenderPerBatch={15}
-              windowSize={5}
-              onEndReachedThreshold={0.4}
-              onEndReached={() => {
-                if (visibleCatalogCount < filteredCatalog.length) {
-                  setVisibleCatalogCount((c) =>
-                    Math.min(filteredCatalog.length, c + 30)
-                  );
-                }
-              }}
-              ListFooterComponent={
-                visibleCatalogCount < filteredCatalog.length ? (
-                  <TouchableOpacity
-                    style={styles.showMoreBtn}
-                    onPress={() =>
-                      setVisibleCatalogCount((c) =>
-                        Math.min(filteredCatalog.length, c + 40)
-                      )
-                    }
-                    activeOpacity={0.82}
-                  >
-                    <Text style={styles.showMoreBtnText}>
-                      Show more ({filteredCatalog.length - visibleCatalogCount} remaining)
-                    </Text>
-                  </TouchableOpacity>
-                ) : undefined
-              }
-              renderItem={({ item }) => {
-                const qty = qtyByBarcode[item.barcode] || 0;
-                const unitSave = Math.max(0, item.mrp - item.storePrice);
+            <View style={styles.itemsListSection}>
+              {paginatedCatalog.length === 0 ? (
+                <View style={styles.emptyCartBox}>
+                  <Text style={styles.emptyCartTitle}>No matching items</Text>
+                  <Text style={styles.emptyCartSub}>
+                    Try another search term or switch category.
+                  </Text>
+                </View>
+              ) : (
+                paginatedCatalog.map((item) => {
+                  const qty = qtyByBarcode[item.barcode] || 0;
+                  const unitSave = Math.max(0, item.mrp - item.storePrice);
 
-                return (
-                  <View style={styles.itemCard}>
-                    <ProductThumb
-                      barcode={item.barcode}
-                      imageUrl={item.imageUrl}
-                      brand={item.brand}
-                      name={item.name}
-                      size={56}
-                      colors={COLORS}
-                      backgroundColor={COLORS.background}
-                    />
+                  return (
+                    <View key={item.barcode} style={styles.itemCard}>
+                      <ProductThumb
+                        barcode={item.barcode}
+                        imageUrl={item.imageUrl}
+                        brand={item.brand}
+                        name={item.name}
+                        size={56}
+                        colors={COLORS}
+                        backgroundColor={COLORS.background}
+                      />
 
-                    <View style={styles.itemInfo}>
-                      <Text style={styles.itemName} numberOfLines={2}>
-                        {item.name}
-                      </Text>
-                      <Text style={styles.itemWeight}>
-                        {item.unit} · {item.aisle}
-                        {item.priceSource === 'ESTIMATED' ? ' · Est. price' : ''}
-                      </Text>
-
-                      <View style={styles.itemPriceRow}>
-                        <Text style={styles.itemPrice}>
-                          ₹{item.storePrice}
+                      <View style={styles.itemInfo}>
+                        <Text style={styles.itemName} numberOfLines={2}>
+                          {item.name}
                         </Text>
-                        {item.mrp > item.storePrice && (
-                          <Text style={styles.itemOldPrice}>₹{item.mrp}</Text>
-                        )}
-                        {unitSave > 0 && (
-                          <View style={styles.discountTag}>
-                            <Text style={styles.discountTagText}>
-                              ₹{unitSave} off
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                    </View>
+                        <Text style={styles.itemWeight}>
+                          {item.unit} · {item.aisle}
+                          {item.priceSource === 'ESTIMATED' ? ' · Est. price' : ''}
+                        </Text>
 
-                    {qty === 0 ? (
-                      <TouchableOpacity
-                        style={styles.addBtn}
-                        onPress={() => handleBarcodeScan(item.barcode)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.addBtnText}>Add</Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <View style={styles.qtyStepper}>
-                        <TouchableOpacity
-                          style={styles.qtyTouch}
-                          onPress={() =>
-                            decrementItem(item.barcode, activeCartSlot)
-                          }
-                        >
-                          <Minus
-                            size={ICON.size}
-                            color={COLORS.textPrimary}
-                            strokeWidth={ICON.strokeWidth}
-                          />
-                        </TouchableOpacity>
-                        <Text style={styles.qtyValue}>{qty}</Text>
-                        <TouchableOpacity
-                          style={styles.qtyTouch}
-                          onPress={() =>
-                            incrementItem(item.barcode, activeCartSlot)
-                          }
-                        >
-                          <Plus
-                            size={ICON.size}
-                            color={COLORS.textPrimary}
-                            strokeWidth={ICON.strokeWidth}
-                          />
-                        </TouchableOpacity>
+                        <View style={styles.itemPriceRow}>
+                          <Text style={styles.itemPrice}>
+                            ₹{item.storePrice}
+                          </Text>
+                          {item.mrp > item.storePrice && (
+                            <Text style={styles.itemOldPrice}>₹{item.mrp}</Text>
+                          )}
+                          {unitSave > 0 && (
+                            <View style={styles.discountTag}>
+                              <Text style={styles.discountTagText}>
+                                ₹{unitSave} off
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                       </View>
-                    )}
-                  </View>
-                );
-              }}
-            />
+
+                      {qty === 0 ? (
+                        <TouchableOpacity
+                          style={styles.addBtn}
+                          onPress={() => handleBarcodeScan(item.barcode)}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.addBtnText}>Add</Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={styles.qtyStepper}>
+                          <TouchableOpacity
+                            style={styles.qtyTouch}
+                            onPress={() =>
+                              decrementItem(item.barcode, activeCartSlot)
+                            }
+                          >
+                            <Minus
+                              size={ICON.size}
+                              color={COLORS.textPrimary}
+                              strokeWidth={ICON.strokeWidth}
+                            />
+                          </TouchableOpacity>
+                          <Text style={styles.qtyValue}>{qty}</Text>
+                          <TouchableOpacity
+                            style={styles.qtyTouch}
+                            onPress={() =>
+                              incrementItem(item.barcode, activeCartSlot)
+                            }
+                          >
+                            <Plus
+                              size={ICON.size}
+                              color={COLORS.textPrimary}
+                              strokeWidth={ICON.strokeWidth}
+                            />
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })
+              )}
+
+              {visibleCatalogCount < filteredCatalog.length && (
+                <TouchableOpacity
+                  style={styles.showMoreBtn}
+                  onPress={() =>
+                    setVisibleCatalogCount((c) =>
+                      Math.min(filteredCatalog.length, c + 40)
+                    )
+                  }
+                  activeOpacity={0.82}
+                >
+                  <Text style={styles.showMoreBtnText}>
+                    Show more ({filteredCatalog.length - visibleCatalogCount} remaining)
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         )}
+      </ScrollView>
 
-        {/* Floating non-crushing notices above checkout footer */}
+      {/* Floating non-crushing notices above checkout footer */}
         {(unscannedDropAlert || duplicateFamilyAlert || scanBanner) && (
           <View style={styles.floatingNoticeStack} pointerEvents="box-none">
             {unscannedDropAlert && (
@@ -949,7 +910,6 @@ export default function ShopScreen() {
             </Text>
           </TouchableOpacity>
         </View>
-      </View>
     </View>
   );
 }
@@ -957,7 +917,16 @@ export default function ShopScreen() {
 const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
   screen: {
     flex: 1,
+    position: 'relative',
     backgroundColor: COLORS.background,
+  },
+  mainScroll: {
+    flex: 1,
+    minHeight: 0,
+  },
+  mainScrollContent: {
+    flexGrow: 1,
+    paddingBottom: 96,
   },
   offlineBanner: {
     flexDirection: 'row',
@@ -981,55 +950,6 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     position: 'relative',
     backgroundColor: COLORS.surface,
   },
-  collapsedScannerBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.page,
-    paddingVertical: SPACING.sm,
-    backgroundColor: COLORS.background,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.divider,
-  },
-  openScannerChip: {
-    height: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: COLORS.accent,
-    paddingHorizontal: SPACING.md,
-    borderRadius: RADIUS.card,
-  },
-  openScannerChipText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.white,
-  },
-  collapsedBarcodeInput: {
-    flex: 1,
-    height: 38,
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    paddingHorizontal: SPACING.md,
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    color: COLORS.textPrimary,
-  },
-  collapsedAddBtn: {
-    height: 38,
-    paddingHorizontal: SPACING.md,
-    backgroundColor: COLORS.tagBg,
-    borderRadius: RADIUS.card,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  collapsedAddBtnText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.accent,
-  },
   cameraToggleBtn: {
     position: 'absolute',
     top: SPACING.sm,
@@ -1040,12 +960,6 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     backgroundColor: COLORS.background,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  cartSection: {
-    flex: 1,
-    minHeight: 0,
-    position: 'relative',
-    backgroundColor: COLORS.background,
   },
   noticeBar: {
     flexDirection: 'row',
@@ -1245,14 +1159,9 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     fontWeight: TYPOGRAPHY.weightSemibold,
     color: COLORS.accent,
   },
-  cartListContent: {
+  itemsListSection: {
     padding: SPACING.page,
-    paddingBottom: 96,
     gap: SPACING.md,
-  },
-  listFlex: {
-    flex: 1,
-    minHeight: 0,
   },
   showMoreBtn: {
     minHeight: TOUCH_TARGET.min,
