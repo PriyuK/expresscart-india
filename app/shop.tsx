@@ -1036,8 +1036,10 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     flex: 1,
   },
   scannerSection: {
+    width: '100%',
     height: 232,
     position: 'relative',
+    overflow: 'hidden',
     backgroundColor: COLORS.surface,
   },
   cameraToggleBtn: {

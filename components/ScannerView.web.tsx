@@ -337,6 +337,8 @@ export default function ScannerView({
       return;
     }
 
+    videoEl.setAttribute('playsinline', 'true');
+    videoEl.setAttribute('webkit-playsinline', 'true');
     videoEl.srcObject = stream;
     try {
       await videoEl.play();
@@ -724,10 +726,20 @@ export default function ScannerView({
           muted
           autoPlay
           style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
             width: '100%',
             height: '100%',
+            minWidth: '100%',
+            minHeight: '100%',
             objectFit: 'cover',
-            display: effectiveActiveScan ? 'block' : 'none',
+            objectPosition: 'center center',
+            display: 'block',
+            opacity: effectiveActiveScan ? 1 : 0,
+            pointerEvents: 'none',
+            WebkitTransform: 'translateZ(0)',
+            transform: 'translateZ(0)',
           }}
         />
         <input
@@ -968,7 +980,8 @@ const createStyles = (COLORS: ThemeColors) =>
       right: 0,
       bottom: 52,
       left: 0,
-      backgroundColor: COLORS.textPrimary,
+      overflow: 'hidden',
+      backgroundColor: '#000000',
     },
     fullHeightLayer: {
       bottom: 0,
