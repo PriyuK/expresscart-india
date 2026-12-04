@@ -51,7 +51,6 @@ import {
   formatCleanStoreName,
   buildCompactExitPassQrString,
 } from '../theme/tokens';
-import ProductThumb from '../components/ProductThumb';
 
 type PaymentOutcomeState =
   | null
@@ -589,37 +588,25 @@ export default function CheckoutScreen() {
 
         <View style={styles.itemsSummaryCard}>
           <Text style={styles.sectionTitle}>Items on this receipt</Text>
-          {(exitPass.allPaidItems || exitPass.auditItems).map((item, idx) => {
-            const catMatch = catalogCache.find((p) => p.barcode === item.barcode);
-            return (
-              <View
-                key={item.barcode}
-                style={[
-                  styles.receiptItemRow,
-                  idx > 0 && styles.receiptItemDivider,
-                ]}
-              >
-                <ProductThumb
-                  barcode={item.barcode}
-                  imageUrl={item.imageUrl || catMatch?.imageUrl}
-                  brand={item.brand || catMatch?.brand}
-                  name={item.name}
-                  size={40}
-                  colors={COLORS}
-                  backgroundColor={COLORS.background}
-                />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.receiptItemName} numberOfLines={1}>
-                    {item.name}
-                  </Text>
-                  <Text style={styles.receiptItemSub}>Qty {item.quantity}</Text>
-                </View>
-                <Text style={styles.receiptItemPrice}>
-                  ₹{item.storePrice * item.quantity}
+          {(exitPass.allPaidItems || exitPass.auditItems).map((item, idx) => (
+            <View
+              key={item.barcode}
+              style={[
+                styles.receiptItemRow,
+                idx > 0 && styles.receiptItemDivider,
+              ]}
+            >
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.receiptItemName} numberOfLines={1}>
+                  {item.name}
                 </Text>
+                <Text style={styles.receiptItemSub}>Qty {item.quantity}</Text>
               </View>
-            );
-          })}
+              <Text style={styles.receiptItemPrice}>
+                ₹{item.storePrice * item.quantity}
+              </Text>
+            </View>
+          ))}
 
           {(() => {
             const matchedStore = stores.find(
@@ -1004,15 +991,6 @@ export default function CheckoutScreen() {
                   idx > 0 && styles.receiptItemDivider,
                 ]}
               >
-                <ProductThumb
-                  barcode={item.barcode}
-                  imageUrl={item.imageUrl || catMatch?.imageUrl}
-                  brand={item.brand || catMatch?.brand}
-                  name={item.name}
-                  size={40}
-                  colors={COLORS}
-                  backgroundColor={COLORS.background}
-                />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.receiptItemName} numberOfLines={1}>
                     {item.name}

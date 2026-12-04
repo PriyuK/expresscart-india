@@ -24,7 +24,6 @@ import {
   ArrowUp,
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
-import ProductThumb from '../components/ProductThumb';
 import { useCartStore } from '../store/useCartStore';
 import { CartWatchEvent } from '../utils/cartWatchCv';
 import {
@@ -609,16 +608,6 @@ export default function ShopScreen() {
                     key={`${item.cartSlot || 1}-${item.barcode}`}
                     style={styles.itemCard}
                   >
-                    <ProductThumb
-                      barcode={item.barcode}
-                      imageUrl={item.imageUrl || catalogInfo?.imageUrl}
-                      brand={item.brand || catalogInfo?.brand}
-                      name={item.name}
-                      size={44}
-                      colors={COLORS}
-                      backgroundColor={COLORS.background}
-                    />
-
                     <View style={styles.itemInfo}>
                       <Text style={styles.itemName} numberOfLines={2}>
                         {formatCleanName(item.name)}
@@ -767,16 +756,6 @@ export default function ShopScreen() {
 
                   return (
                     <View key={item.barcode} style={styles.itemCard}>
-                      <ProductThumb
-                        barcode={item.barcode}
-                        imageUrl={item.imageUrl}
-                        brand={item.brand}
-                        name={item.name}
-                        size={44}
-                        colors={COLORS}
-                        backgroundColor={COLORS.background}
-                      />
-
                       <View style={styles.itemInfo}>
                         <Text style={styles.itemName} numberOfLines={1}>
                           {formatCleanName(item.name)}
@@ -1332,12 +1311,6 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     gap: 10,
-  },
-  itemThumb: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
-    backgroundColor: COLORS.background,
   },
   itemInfo: {
     flex: 1,

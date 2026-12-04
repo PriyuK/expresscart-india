@@ -26,7 +26,6 @@ import {
   Navigation,
 } from 'lucide-react-native';
 import ScannerView from '../components/ScannerView';
-import ProductThumb from '../components/ProductThumb';
 import { useCartStore, ExitPassPayload, CartItem } from '../store/useCartStore';
 import {
   CATALOG_BY_BARCODE,
@@ -1497,19 +1496,6 @@ export default function GuardAuditScreen() {
                         />
                       )}
                     </View>
-                    <ProductThumb
-                      barcode={item.barcode}
-                      imageUrl={
-                        item.imageUrl ||
-                        catalogCache.find((p) => p.barcode === item.barcode)
-                          ?.imageUrl
-                      }
-                      brand={item.brand}
-                      name={item.name}
-                      size={40}
-                      colors={COLORS}
-                      backgroundColor={COLORS.background}
-                    />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.checkItemName} numberOfLines={1}>
                         {item.name}
@@ -1957,15 +1943,6 @@ export default function GuardAuditScreen() {
                 onPress={() => openEditModal(item)}
                 activeOpacity={0.78}
               >
-                <ProductThumb
-                  barcode={item.barcode}
-                  imageUrl={item.imageUrl}
-                  brand={item.brand}
-                  name={item.name}
-                  size={40}
-                  colors={COLORS}
-                  backgroundColor={COLORS.background}
-                />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.checkItemName} numberOfLines={1}>
                     {item.name}

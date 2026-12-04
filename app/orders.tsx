@@ -11,7 +11,6 @@ import { useRouter } from 'expo-router';
 import QRCode from 'react-native-qrcode-svg';
 import { ChevronDown, ChevronUp, ShoppingBag, Printer } from 'lucide-react-native';
 import { useCartStore, ExitPassPayload } from '../store/useCartStore';
-import ProductThumb from '../components/ProductThumb';
 import { callRazorpayApi } from '../utils/apiClient';
 import {
   computeGstBreakdown,
@@ -320,15 +319,6 @@ export default function OrdersScreen() {
                             idx > 0 && styles.invoiceItemBorder,
                           ]}
                         >
-                          <ProductThumb
-                            barcode={item.barcode}
-                            imageUrl={item.imageUrl}
-                            brand={item.brand}
-                            name={item.name}
-                            size={36}
-                            colors={COLORS}
-                            backgroundColor={COLORS.background}
-                          />
                           <View style={{ flex: 1, minWidth: 0 }}>
                             <Text
                               style={styles.invoiceItemName}
