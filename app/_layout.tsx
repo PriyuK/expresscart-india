@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useEffect } from 'react';
 import { View, Text, StyleSheet, Platform, TouchableOpacity } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -90,6 +90,19 @@ export default function RootLayout() {
   const isDarkMode = useCartStore((s) => s.isDarkMode);
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const desired =
+      'width=device-width, initial-scale=1, maximum-scale=1, shrink-to-fit=no, viewport-fit=cover';
+    let meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.setAttribute('name', 'viewport');
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute('content', desired);
+  }, []);
 
   return (
     <View style={styles.outerBackdrop}>

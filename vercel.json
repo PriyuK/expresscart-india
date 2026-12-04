@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npx expo export --platform web",
+  "buildCommand": "npx expo export --platform web && node scripts/patch-web-html.mjs",
   "outputDirectory": "dist",
   "framework": null,
   "rewrites": [
