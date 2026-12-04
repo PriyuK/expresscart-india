@@ -987,13 +987,13 @@ export default function ShopScreen() {
             ]}
             onPress={scrollToScannerTop}
             activeOpacity={0.85}
+            accessibilityLabel="Scroll to top"
           >
             <ArrowUp
-              size={16}
+              size={18}
               color={COLORS.white}
               strokeWidth={ICON.strokeWidth}
             />
-            <Text style={styles.scrollTopBtnText}>Scanner</Text>
           </TouchableOpacity>
         )}
 
@@ -1516,18 +1516,11 @@ const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
     position: 'absolute',
     right: SPACING.page,
     zIndex: 35,
-    flexDirection: 'row',
+    width: 38,
+    height: 38,
     alignItems: 'center',
-    gap: SPACING.xs,
+    justifyContent: 'center',
     backgroundColor: COLORS.accent,
     borderRadius: RADIUS.full,
-    paddingHorizontal: SPACING.md,
-    height: 36,
-  },
-  scrollTopBtnText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.white,
   },
 });
