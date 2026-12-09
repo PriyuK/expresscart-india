@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Redirect } from 'expo-router';
+import ScannerView from '../../../components/ScannerView';
 import { useCartStore } from '../../../store/useCartStore';
 import { callBackendApiWithResult } from '../../../utils/apiClient';
 import { legacyOfferDefinition } from '../../../shared/offers';
@@ -37,11 +38,15 @@ export default function ItemLookup() {
   const [barcode, setBarcode] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>(null);
+  const [cameraOn, setCameraOn] = useState(false);
+  const [tagReport, setTagReport] = useState<{ busy: boolean; message: string; error: boolean }>({ busy: false, message: '', error: false });
 
   if (loaded && !staff) return <Redirect href="/login" />;
 
-  const lookUp = async () => {
-    const code = barcode.replace(/\s/g, '');
+  const lookUp = async (scanned?: string) => {
+    const code = (scanned ?? barcode).replace(/\s/g, '');
+    if (scanned) setBarcode(code);
+    setTagReport({ busy: false, message: '', error: false });
     if (!code || busy) return;
     setBusy(true);
     setResult(null);
@@ -54,6 +59,24 @@ export default function ItemLookup() {
     else if (r.status === 404 || r.data?.ok === false) {
       setResult({ kind: 'missing', message: r.data?.error || r.error || 'This item is not in the store list.' });
     } else setResult({ kind: 'missing', message: r.error || 'No connection. Try again.' });
+  };
+
+  const reportShelfTag = async (product: Product) => {
+    setTagReport({ busy: true, message: '', error: false });
+    const r = await callBackendApiWithResult<{ ok: boolean; error?: string }>('/api/floor-tasks', {
+      method: 'POST',
+      body: {
+        action: 'create',
+        type: 'PRICE_TAG',
+        barcode: product.barcode,
+        note: `Shelf tag should read ${rupees(product.storePrice)}`,
+      },
+    });
+    setTagReport(
+      r.ok && r.data?.ok
+        ? { busy: false, message: 'Reported. It is on the floor task list.', error: false }
+        : { busy: false, message: r.data?.error || r.error || 'Could not report it. Try again.', error: true }
+    );
   };
 
   const p = result?.kind === 'found' ? result.product : null;
@@ -72,12 +95,12 @@ export default function ItemLookup() {
             placeholderTextColor={COLORS.textSecondary}
             keyboardType="number-pad"
             autoFocus
-            onSubmitEditing={lookUp}
+            onSubmitEditing={() => lookUp()}
             accessibilityLabel="Barcode"
           />
           <TouchableOpacity
             style={[styles.button, (!barcode || busy) && { opacity: 0.5 }]}
-            onPress={lookUp}
+            onPress={() => lookUp()}
             disabled={!barcode || busy}
             accessibilityRole="button"
           >
@@ -85,6 +108,23 @@ export default function ItemLookup() {
           </TouchableOpacity>
         </View>
         <Text style={styles.hint}>Prices and offers are for {staff?.branchName || 'your store'}.</Text>
+        <TouchableOpacity onPress={() => setCameraOn((v) => !v)} style={styles.linkBtn} accessibilityRole="button">
+          <Text style={styles.linkText}>{cameraOn ? 'Close camera' : 'Scan with camera'}</Text>
+        </TouchableOpacity>
+        {cameraOn ? (
+          <View style={styles.camera}>
+            <ScannerView
+              isScanning={!busy}
+              scanMode="barcode"
+              showManualEntry={false}
+              hudPrompt="Point at the product barcode"
+              onScan={(code) => {
+                setCameraOn(false);
+                lookUp(code);
+              }}
+            />
+          </View>
+        ) : null}
       </View>
 
       {result?.kind === 'missing' ? (
@@ -107,6 +147,17 @@ export default function ItemLookup() {
             <Fact styles={styles} label="GST" value={p.gstPercent === undefined ? '—' : `${p.gstPercent}%`} />
           </View>
           <Text style={styles.hint}>Barcode {p.barcode}{p.priceSource === 'ESTIMATED' ? ' · price is an estimate, not from the store list' : ''}</Text>
+          <TouchableOpacity
+            style={[styles.secondaryBtn, tagReport.busy && { opacity: 0.5 }]}
+            onPress={() => reportShelfTag(p)}
+            disabled={tagReport.busy}
+            accessibilityRole="button"
+          >
+            <Text style={styles.secondaryBtnText}>Shelf tag shows a different price? Report it</Text>
+          </TouchableOpacity>
+          {tagReport.message ? (
+            <Text style={[styles.hint, { color: tagReport.error ? COLORS.danger : COLORS.accent }]}>{tagReport.message}</Text>
+          ) : null}
         </View>
       ) : null}
     </ScrollView>
@@ -148,6 +199,19 @@ const createStyles = (C: ThemeColors) =>
     },
     buttonLabel: { color: C.white, fontSize: TYPOGRAPHY.bodySize, fontWeight: TYPOGRAPHY.weightSemibold },
     hint: { fontSize: TYPOGRAPHY.captionSize, color: C.textSecondary },
+    linkBtn: { minHeight: TOUCH_TARGET.min, justifyContent: 'center', alignSelf: 'flex-start' },
+    linkText: { color: C.accent, fontSize: TYPOGRAPHY.bodySize, fontWeight: TYPOGRAPHY.weightMedium },
+    camera: { height: 320, borderRadius: RADIUS.card, overflow: 'hidden' },
+    secondaryBtn: {
+      minHeight: TOUCH_TARGET.min,
+      borderRadius: RADIUS.button,
+      backgroundColor: C.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: SPACING.page,
+      marginTop: SPACING.sm,
+    },
+    secondaryBtnText: { color: C.textPrimary, fontSize: TYPOGRAPHY.bodySize, fontWeight: TYPOGRAPHY.weightMedium },
     title: { fontSize: TYPOGRAPHY.sectionHeadingSize, fontWeight: TYPOGRAPHY.weightSemibold, color: C.textPrimary },
     body: { fontSize: TYPOGRAPHY.bodySize, color: C.textSecondary },
     grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginTop: SPACING.sm },

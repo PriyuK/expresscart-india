@@ -23,6 +23,7 @@ export default function StaffLayout() {
         <Stack.Screen name="login" options={{ title: 'Staff sign in', headerShown: false }} />
         <Stack.Screen name="gate" options={{ title: 'Exit gate', headerShown: false }} />
         <Stack.Screen name="lookup" options={{ title: 'Item lookup' }} />
+        <Stack.Screen name="tasks" options={{ title: 'Floor tasks' }} />
       </Stack>
     </>
   );

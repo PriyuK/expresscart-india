@@ -8,6 +8,7 @@ import { downloadSales, yesterdayInIndia } from '../lib/salesDownload';
 
 const TILE_TEXT: Record<HomeTile, { title: string; body: string }> = {
   gate: { title: 'Exit gate', body: 'Scan exit passes, check items, approve or send to the counter.' },
+  tasks: { title: 'Floor tasks', body: 'Help requests, restocking and shelf-tag fixes for this store.' },
   lookup: { title: 'Item lookup', body: 'Scan or type a barcode: price, offer, aisle and stock at this store.' },
   sales: { title: "Yesterday's sales", body: 'Download the Excel file for the POS: sales lines, orders and GST.' },
 };
@@ -40,6 +41,7 @@ export default function StaffHome() {
   const open = async (tile: HomeTile) => {
     if (tile === 'gate') return router.push('/gate');
     if (tile === 'lookup') return router.push('/lookup');
+    if (tile === 'tasks') return router.push('/tasks');
     const day = yesterdayInIndia();
     setSalesState({ busy: true, message: '', error: false });
     const r = await downloadSales(day);

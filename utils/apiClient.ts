@@ -138,7 +138,7 @@ async function fetchJsonWithOrigins<T = any>(
  * or local dev server (`localhost:4000`), and cleanly falls back to offline cache inside store dead-zones.
  */
 export async function callBackendApiWithResult<T = any>(
-  endpoint: '/api/catalog' | '/api/auth' | '/api/family' | '/api/orders' | '/api/health',
+  endpoint: '/api/catalog' | '/api/auth' | '/api/family' | '/api/orders' | '/api/health' | '/api/floor-tasks',
   options?: {
     method?: 'GET' | 'POST';
     query?: Record<string, string | number | undefined>;
@@ -164,7 +164,7 @@ export async function callBackendApiWithResult<T = any>(
 }
 
 export async function callBackendApi<T = any>(
-  endpoint: '/api/catalog' | '/api/auth' | '/api/family' | '/api/orders' | '/api/health',
+  endpoint: '/api/catalog' | '/api/auth' | '/api/family' | '/api/orders' | '/api/health' | '/api/floor-tasks',
   options?: {
     method?: 'GET' | 'POST';
     query?: Record<string, string | number | undefined>;
