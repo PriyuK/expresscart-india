@@ -10,6 +10,8 @@ import {
   dbGetUser,
   dbUpsertUser,
   dbWriteAudit,
+  dbRecordTrustEvent,
+  dbHitRateLimit,
   signExitPassPayload,
   verifyExitPassSignature,
   BackendExitPass,
@@ -18,7 +20,7 @@ import {
 import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
 import { issueRazorpayRefund, mapRazorpayApiError } from '../lib/razorpay';
 import { branchIdForStore, lookupStoreProduct, newOrderId, priceCart } from '../lib/pricing';
-import { authorizeManagerAction } from '../lib/staffAuth';
+import { authorizeManagerAction, staffCanAccessOrder } from '../lib/staffAuth';
 import { clientIp } from '../lib/rateLimit';
 
 export const EXIT_PASS_EXPIRY_MINUTES = 45;
@@ -107,13 +109,18 @@ export default async function handler(req: any, res: any) {
     const phone = String(req.query?.phone || '').replace(/\D/g, '').slice(-10);
 
     if (orderId) {
-      // Staff can open any order; a shopper only their own
+      // Staff open orders of their own store; a shopper only their own
       const session = getSessionFromRequest(req);
       if (!session) {
         return res.status(401).json({ ok: false, error: 'Authentication required. Please sign in.' });
       }
       const pass = await dbGetOrder(orderId);
-      if (pass && session.role !== 'STORE_STAFF' && pass.customerPhone !== session.phone) {
+      const allowed =
+        pass &&
+        (session.role === 'STORE_STAFF'
+          ? staffCanAccessOrder(session, pass)
+          : pass.customerPhone === session.phone);
+      if (pass && !allowed) {
         return res.status(404).json({ ok: false, error: 'Order not found' });
       }
       if (pass) {
@@ -130,7 +137,7 @@ export default async function handler(req: any, res: any) {
     if (!phone) {
       const staffSession = requireStaffSession(req, res);
       if (!staffSession) return;
-      const recentOrders = await dbGetRecentOrders();
+      const recentOrders = (await dbGetRecentOrders()).filter((o) => staffCanAccessOrder(staffSession, o));
       return res.status(200).json({ ok: true, orders: recentOrders });
     }
 
@@ -218,8 +225,16 @@ export default async function handler(req: any, res: any) {
     const resolvedPaymentMethod = 'Pay at Counter';
 
     if (user && updatedTrustScore !== user.trustScore) {
+      const before = user.trustScore;
       user.trustScore = updatedTrustScore;
       await dbUpsertUser(user);
+      await dbRecordTrustEvent({
+        phone: user.phone,
+        delta: updatedTrustScore - before,
+        scoreAfter: updatedTrustScore,
+        reason: 'CHECKOUT_FLAGS',
+        branchId: await branchIdForStore(String(storeName || '').trim() || 'Reliance/DMart Express Pilot - Store #01'),
+      });
     }
 
     const hasUnresolvedFlag = flagsList.some((f: any) => !f?.resolved);
@@ -313,7 +328,7 @@ export default async function handler(req: any, res: any) {
     const { orderId, overrideExpired } = body;
     const cleanOrderId = String(orderId || '').trim();
     const existing = await dbGetOrder(cleanOrderId);
-    if (!existing) {
+    if (!existing || !staffCanAccessOrder(staffSession, existing)) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
     }
 
@@ -388,6 +403,10 @@ export default async function handler(req: any, res: any) {
     const staffSession = requireStaffSession(req, res);
     if (!staffSession) return;
     const { orderId } = body;
+    const target = await dbGetOrder(String(orderId || '').trim());
+    if (!target || !staffCanAccessOrder(staffSession, target)) {
+      return res.status(404).json({ ok: false, error: 'Order not found' });
+    }
     const updated = await dbSendOrderToCounter(String(orderId || ''));
     if (!updated) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
@@ -405,7 +424,7 @@ export default async function handler(req: any, res: any) {
     } = body;
     const cleanOrderId = String(orderId || '').trim();
     const existing = await dbGetOrder(cleanOrderId);
-    if (!existing) {
+    if (!existing || !staffCanAccessOrder(staffSession, existing)) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
     }
 
@@ -513,7 +532,7 @@ export default async function handler(req: any, res: any) {
       await branchIdForStore(pass?.storeName)
     );
 
-    if (!pass || !catItem) {
+    if (!pass || !catItem || !staffCanAccessOrder(staffSession, pass)) {
       return res
         .status(404)
         .json({ ok: false, error: 'Order or product barcode not found in store catalog' });
@@ -535,11 +554,24 @@ export default async function handler(req: any, res: any) {
         detail: `Verified on Bill ${pass.orderId} (Qty: ${paidMatch.quantity} paid · ₹${paidMatch.storePrice})`,
       });
     } else {
-      if (pass.customerPhone) {
+      // One penalty per unpaid item per order, however often it is scanned
+      const repeat = await dbHitRateLimit(`spotscan:${pass.orderId}:${catItem.barcode}`, 30 * 24 * 3600);
+      if (pass.customerPhone && repeat.hits === 1) {
         const user = await dbGetUser(pass.customerPhone);
         if (user) {
+          const before = user.trustScore;
           user.trustScore = Math.max(0, user.trustScore - 15);
           await dbUpsertUser(user);
+          await dbRecordTrustEvent({
+            phone: user.phone,
+            delta: user.trustScore - before,
+            scoreAfter: user.trustScore,
+            reason: 'SPOT_SCAN_UNPAID',
+            orderId: pass.orderId,
+            orgId: staffSession.orgId,
+            branchId: pass.branchId || staffSession.branchId,
+            staffId: staffSession.staffId,
+          });
         }
       }
       return res.status(200).json({

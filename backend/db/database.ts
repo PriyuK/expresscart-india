@@ -95,6 +95,9 @@ export interface BackendExitPass {
   type: 'EXPRESSCART_EXIT_PASS';
   orderId: string;
   storeName: string;
+  /** Set once the order is mirrored into the multi-store tables (2c-3). */
+  branchId?: string;
+  orgId?: string;
   storeGstin?: string;
   timestamp: string;
   upiRef: string;
@@ -956,7 +959,10 @@ export async function dbUpsertUser(user: BackendUserProfile): Promise<BackendUse
         legal_policy_version = COALESCE(EXCLUDED.legal_policy_version, users.legal_policy_version)
     `;
   }
-  if (pgReady) return { ...user, role };
+  if (pgReady) {
+    if (role === 'SHOPPER') await syncShopper(cleanPhone);
+    return { ...user, role };
+  }
   const local = loadLocalDb();
   local.usersByPhone[cleanPhone] = { ...user, role };
   saveLocalDb(local);
@@ -983,6 +989,17 @@ export async function dbDeleteShopperAccount(
       `,
       sql`DELETE FROM users WHERE phone = ${cleanPhone} AND role = 'SHOPPER'`,
     ]);
+    // The global shopper record and its trust history go too (DPDP erasure);
+    // orders keep their totals but lose the link to the person.
+    if (await multistoreTablesReady()) {
+      await sql`UPDATE orders SET shopper_id = NULL
+                WHERE shopper_id IN (SELECT id FROM shoppers WHERE phone = ${cleanPhone})`;
+      await sql`UPDATE security_events SET shopper_id = NULL
+                WHERE shopper_id IN (SELECT id FROM shoppers WHERE phone = ${cleanPhone})`;
+      await sql`DELETE FROM trust_events
+                WHERE shopper_id IN (SELECT id FROM shoppers WHERE phone = ${cleanPhone})`;
+      await sql`DELETE FROM shoppers WHERE phone = ${cleanPhone}`;
+    }
   }
 
   if (pgReady) return { deleted: true };
@@ -1201,7 +1218,10 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         payment_events = EXCLUDED.payment_events
     `;
   }
-  if (pgReady) return pass;
+  if (pgReady) {
+    await syncOrder(pass.orderId);
+    return pass;
+  }
   const local = loadLocalDb();
   local.ordersById[pass.orderId] = pass;
   saveLocalDb(local);
@@ -1213,6 +1233,8 @@ function mapRowToExitPass(r: any): BackendExitPass {
     type: 'EXPRESSCART_EXIT_PASS',
     orderId: r.order_id,
     storeName: r.store_name,
+    branchId: r.branch_id || undefined,
+    orgId: r.org_id || undefined,
     storeGstin: r.store_gstin || undefined,
     timestamp: new Date(r.created_at).toISOString(),
     upiRef: r.upi_ref,
@@ -1360,6 +1382,7 @@ export async function dbRecordRazorpayPaymentEvent(params: {
       if (resolvedStatus === 'PAID' && mapped.familySessionCode) {
         await dbMarkFamilyRoomPaid(mapped.familySessionCode, mapped);
       }
+      await syncOrder(mapped.orderId);
       return mapped;
     }
   }
@@ -1401,6 +1424,7 @@ export async function dbMarkOrderVerified(
       RETURNING *
     `;
     if (rows.length > 0) {
+      await syncOrder(rows[0].order_id);
       return mapRowToExitPass(rows[0]);
     }
   }
@@ -1437,6 +1461,7 @@ export async function dbSendOrderToCounter(
       RETURNING *
     `;
     if (rows.length > 0) {
+      await syncOrder(rows[0].order_id);
       return mapRowToExitPass(rows[0]);
     }
   }
@@ -1514,6 +1539,7 @@ export async function dbUpdateOrderRefundStatus(params: {
     `;
     if (rows.length > 0) {
       const mapped = mapRowToExitPass(rows[0]);
+      await syncOrder(mapped.orderId);
       return mapped;
     }
   }
@@ -1587,6 +1613,7 @@ export async function dbVerifyOrderWithPhysicalBill(params: {
       `;
       if (rows.length > 0) {
         const mapped = mapRowToExitPass(rows[0]);
+        await syncOrder(mapped.orderId);
         return mapped;
       }
     }
@@ -2461,4 +2488,83 @@ async function syncLegacyProducts(barcodes: string[] | null): Promise<void> {
   } catch (err: any) {
     console.warn('[catalog] could not refresh branch copies:', err?.code === '42883' ? 'migration 006 not applied' : err?.message || err);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Live orders and shoppers into the multi-store tables (Phase 2c-3, migration
+// 007). The legacy orders / users rows stay the app's record; these mirror them.
+// Best effort: a failed mirror is logged and never fails the order itself.
+// ---------------------------------------------------------------------------
+
+async function syncOrder(orderId: string | undefined | null): Promise<void> {
+  if (!orderId || !(await multistoreTablesReady())) return;
+  try {
+    await getSql()!.query('SELECT expresscart_sync_order($1)', [orderId]);
+  } catch (err: any) {
+    console.warn('[orders] could not mirror order', orderId, err?.code === '42883' ? '(migration 007 not applied)' : err?.message || err);
+  }
+}
+
+async function syncShopper(phone: string): Promise<string | null> {
+  if (!/^\d{10}$/.test(phone) || !(await multistoreTablesReady())) return null;
+  try {
+    const rows = (await getSql()!.query('SELECT expresscart_sync_shopper($1) AS id', [phone])) as any[];
+    return rows[0]?.id ?? null;
+  } catch (err: any) {
+    console.warn('[shoppers] could not mirror shopper', err?.code === '42883' ? '(migration 007 not applied)' : err?.message || err);
+    return null;
+  }
+}
+
+export interface TrustChange {
+  phone: string;
+  delta: number;
+  scoreAfter: number;
+  reason: 'STAFF_ADJUST' | 'CHECKOUT_FLAGS' | 'SPOT_SCAN_UNPAID' | 'CLEAN_EXIT' | string;
+  orderId?: string | null;
+  orgId?: string | null;
+  branchId?: string | null;
+  staffId?: string | null;
+}
+
+/**
+ * Logs a trust-score change (score is global; this records where and why).
+ * Call after the users row has been saved. Never throws.
+ */
+export async function dbRecordTrustEvent(change: TrustChange): Promise<void> {
+  if (!change.delta) return;
+  const pgReady = await ensurePostgresSchemaAndSeed().catch(() => false);
+  if (!pgReady) return;
+  const shopperId = await syncShopper(change.phone);
+  if (!shopperId) return;
+  try {
+    await getSql()!.query(
+      `INSERT INTO trust_events (shopper_id, org_id, branch_id, delta, score_after, reason, order_id, staff_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        shopperId,
+        asUuid(change.orgId),
+        asUuid(change.branchId),
+        Math.trunc(change.delta),
+        Math.max(0, Math.min(100, Math.round(change.scoreAfter))),
+        change.reason,
+        change.orderId ?? null,
+        asUuid(change.staffId),
+      ]
+    );
+  } catch (err: any) {
+    console.warn('[trust] could not log trust change:', err?.message || err);
+  }
+}
+
+/** Trust changes for one shopper, newest first (empty without the new tables). */
+export async function dbListTrustEvents(phone: string, limit = 50): Promise<Array<Record<string, any>>> {
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (!pgReady || !(await multistoreTablesReady())) return [];
+  return (await getSql()!.query(
+    `SELECT te.delta, te.score_after, te.reason, te.order_id, te.branch_id, te.staff_id, te.created_at
+     FROM trust_events te JOIN shoppers s ON s.id = te.shopper_id
+     WHERE s.phone = $1 ORDER BY te.created_at DESC LIMIT $2`,
+    [phone, Math.min(Math.max(limit, 1), 500)]
+  )) as any[];
 }

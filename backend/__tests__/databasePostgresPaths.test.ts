@@ -83,6 +83,8 @@ const calls: Array<[string, () => Promise<unknown>]> = [
   ['dbListAuditLog', () => db.dbListAuditLog()],
   ['dbGetBranchConfigSource', () => db.dbGetBranchConfigSource('S1')],
   ['dbResolveBranch', () => db.dbResolveBranch('S1')],
+  ['dbRecordTrustEvent', () => db.dbRecordTrustEvent({ phone: '9876543210', delta: -5, scoreAfter: 90, reason: 'TEST' })],
+  ['dbListTrustEvents', () => db.dbListTrustEvents('9876543210')],
 ];
 
 describe('database functions with Postgres configured', () => {

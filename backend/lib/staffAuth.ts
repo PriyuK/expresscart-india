@@ -75,3 +75,21 @@ function managesSameBranch(manager: BackendStaffAccount, staffSession: SessionPa
     String(staffSession.assignedStore || '').trim().toLowerCase()
   );
 }
+
+/**
+ * Whether a staff member may see or act on an order: their own branch only
+ * (an org admin: any branch of their chain). Sessions or orders without branch
+ * IDs (older tokens, local development) compare the store name instead.
+ */
+export function staffCanAccessOrder(
+  staffSession: SessionPayload,
+  order: { branchId?: string; orgId?: string; storeName?: string }
+): boolean {
+  if (staffSession.role !== 'STORE_STAFF') return false;
+  if (staffRoleOf(staffSession) === 'ORG_ADMIN') {
+    return !staffSession.orgId || !order.orgId || staffSession.orgId === order.orgId;
+  }
+  if (staffSession.branchId && order.branchId) return staffSession.branchId === order.branchId;
+  const mine = String(staffSession.assignedStore || '').trim().toLowerCase();
+  return Boolean(mine) && mine === String(order.storeName || '').trim().toLowerCase();
+}

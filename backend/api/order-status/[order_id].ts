@@ -1,4 +1,5 @@
 import Razorpay from 'razorpay';
+import { staffCanAccessOrder } from '../../lib/staffAuth';
 import {
   dbGetOrderByRazorpayId,
   dbRecordRazorpayPaymentEvent,
@@ -37,7 +38,12 @@ export default async function handler(req: any, res: any) {
     return res.status(401).json({ ok: false, error: 'Authentication required. Please sign in.' });
   }
   const knownOrder = await dbGetOrderByRazorpayId(orderId);
-  if (!knownOrder || (session.role !== 'STORE_STAFF' && knownOrder.customerPhone !== session.phone)) {
+  const allowed =
+    knownOrder &&
+    (session.role === 'STORE_STAFF'
+      ? staffCanAccessOrder(session, knownOrder)
+      : knownOrder.customerPhone === session.phone);
+  if (!knownOrder || !allowed) {
     return res.status(404).json({ ok: false, error: 'Order not found' });
   }
 
