@@ -4,6 +4,14 @@
   "framework": null,
   "rewrites": [
     {
+      "source": "/api/catalog-import",
+      "destination": "/api/store-tools?tool=catalog-import"
+    },
+    {
+      "source": "/api/sales-export",
+      "destination": "/api/store-tools?tool=sales-export"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },
