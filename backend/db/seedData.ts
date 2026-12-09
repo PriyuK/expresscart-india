@@ -30,6 +30,8 @@ export interface BackendCatalogItem {
   isHighValueAudit?: boolean;
   imageUrl?: string;
   priceSource?: PriceSource;
+  /** Units on hand at this store, when the store tracks stock. */
+  stockQty?: number;
 }
 
 export interface BackendStoreBranch {

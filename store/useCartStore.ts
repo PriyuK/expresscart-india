@@ -1,3 +1,4 @@
+import { IS_STAFF_APP } from '../shared/appVariant';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -20,6 +21,7 @@ import {
 import { haversineDistanceKm } from '../utils/geolocation';
 
 export type UserRole = 'SHOPPER' | 'STORE_STAFF';
+export type StaffRoleName = 'ORG_ADMIN' | 'BRANCH_MANAGER' | 'GUARD' | 'FLOOR_STAFF' | 'CASHIER';
 
 export interface UserProfile {
   name: string;
@@ -189,6 +191,9 @@ interface CartState {
   }) => Promise<{ ok: boolean; error?: string }>;
   deleteMyAccount: () => Promise<{ ok: boolean; error?: string }>;
   logoutUser: () => void;
+  /** Staff only: role and store from the last staff sign-in. */
+  staffRole: StaffRoleName | null;
+  staffBranchName: string | null;
 
   // Store & Entrance Offline Sync State
   activeStore: string;
@@ -588,6 +593,7 @@ export const useCartStore = create<CartState>()(
           userProfile?: UserProfile;
           sessionToken?: string;
           isManager?: boolean;
+          staff?: { role?: StaffRoleName; branchName?: string };
           error?: string;
         }>({
           method: 'POST',
@@ -612,6 +618,8 @@ export const useCartStore = create<CartState>()(
           userProfile: { ...res.data.userProfile, role: 'STORE_STAFF' },
           sessionToken: res.data.sessionToken,
           isManager: Boolean(res.data.isManager),
+          staffRole: res.data.staff?.role || (res.data.isManager ? 'BRANCH_MANAGER' : 'GUARD'),
+          staffBranchName: res.data.staff?.branchName || null,
           backendConnected: true,
         });
         return { ok: true };
@@ -643,12 +651,17 @@ export const useCartStore = create<CartState>()(
         return { ok: true };
       },
 
+      staffRole: null,
+      staffBranchName: null,
+
       logoutUser: () => {
         setApiAuthToken(null);
         set({
           userProfile: null,
           sessionToken: null,
           isManager: false,
+          staffRole: null,
+          staffBranchName: null,
           familySession: null,
           activeCartSlot: 1,
         });
@@ -2021,7 +2034,8 @@ export const useCartStore = create<CartState>()(
       },
     }),
     {
-      name: 'expresscart-india-storage',
+      // The staff app keeps its own saved sign-in, separate from the shopper app's
+      name: IS_STAFF_APP ? 'expresscart-staff-storage' : 'expresscart-india-storage',
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({
         ...state,

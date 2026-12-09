@@ -1,4 +1,5 @@
-const CACHE_NAME = 'expresscart-india-pwa-v2';
+// v3: drops API responses that v2 cached
+const CACHE_NAME = 'expresscart-india-pwa-v3';
 const PRECACHE_URLS = ['/', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -31,6 +32,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
 
   // Network-first with offline cache fallback for Store Catalog API
   if (url.pathname.startsWith('/api/catalog')) {
@@ -45,6 +47,10 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
+
+  // Every other API call (orders, payment status, sign-in, exports) always goes
+  // to the network: a cached answer could be out of date or someone else's
+  if (url.pathname.startsWith('/api/')) return;
 
   // Stale-while-revalidate for static PWA shell & bundles
   event.respondWith(
