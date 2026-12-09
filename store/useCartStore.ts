@@ -293,7 +293,7 @@ interface CartState {
   markOrderExitVerified: (
     orderId: string,
     staffId?: string,
-    options?: { overrideExpired?: boolean }
+    options?: { overrideExpired?: boolean; managerEmployeeId?: string; managerPin?: string }
   ) => Promise<{
     ok: boolean;
     code?: string;
@@ -309,7 +309,9 @@ interface CartState {
       | 'COUNTER_ADDON_PAID'
       | 'COUNTER_FULL_REBILL_REFUND';
     staffId?: string;
-  }) => Promise<{ ok: boolean; exitPass?: ExitPassPayload; error?: string }>;
+    managerEmployeeId?: string;
+    managerPin?: string;
+  }) => Promise<{ ok: boolean; code?: string; exitPass?: ExitPassPayload; error?: string }>;
   getAuditItems: () => CartItem[];
   getCombinedCartItems: () => CartItem[];
   generateExitPass: (
@@ -780,7 +782,7 @@ export const useCartStore = create<CartState>()(
           NONE: undefined,
           BOGO: 'Buy 1 Get 1 Free',
           BUY_2_EXTRA_10_OFF: 'Buy 2+ get extra 10% off',
-          BUY_3_GET_15_OFF: 'Buy 3+ get ₹15 off',
+          BUY_3_GET_15_OFF: 'Buy 3+ get 15% off',
         };
 
         const mrp = Math.max(1, Number(productInput.mrp ?? existing?.mrp ?? 100));
@@ -1649,8 +1651,8 @@ export const useCartStore = create<CartState>()(
 
       markOrderExitVerified: async (
         orderId: string,
-        staffId = 'EMP-101',
-        options?: { overrideExpired?: boolean }
+        staffId = '',
+        options?: { overrideExpired?: boolean; managerEmployeeId?: string; managerPin?: string }
       ) => {
         const res = await callBackendApiWithResult<{
           ok: boolean;
@@ -1663,6 +1665,8 @@ export const useCartStore = create<CartState>()(
             orderId,
             staffId,
             overrideExpired: Boolean(options?.overrideExpired),
+            managerEmployeeId: options?.managerEmployeeId,
+            managerPin: options?.managerPin,
           },
           isOfflineDeadZone: get().isOfflineDeadZone,
         });
@@ -1693,7 +1697,7 @@ export const useCartStore = create<CartState>()(
         return { ok: true, exitPass: res.data.exitPass };
       },
 
-      sendOrderToCounter: async (orderId: string, staffId = 'EMP-101') => {
+      sendOrderToCounter: async (orderId: string, staffId = '') => {
         set((state) => ({
           lastExitPass:
             state.lastExitPass?.orderId === orderId
@@ -1743,13 +1747,16 @@ export const useCartStore = create<CartState>()(
         orderId,
         physicalBillRef,
         resolutionType = 'COUNTER_HANDOFF_PAID',
-        staffId = 'EMP-101',
+        staffId = '',
+        managerEmployeeId,
+        managerPin,
       }) => {
         const cleanBillRef =
           physicalBillRef?.trim() || `POS-${Date.now().toString().slice(-4)}`;
 
         const res = await callBackendApiWithResult<{
           ok: boolean;
+          code?: string;
           exitPass?: ExitPassPayload;
         }>('/api/orders', {
           method: 'POST',
@@ -1759,6 +1766,8 @@ export const useCartStore = create<CartState>()(
             physicalBillRef: cleanBillRef,
             resolutionType,
             staffId,
+            managerEmployeeId,
+            managerPin,
           },
           isOfflineDeadZone: get().isOfflineDeadZone,
         });
@@ -1766,6 +1775,7 @@ export const useCartStore = create<CartState>()(
         if (!res.ok || !res.data?.ok || !res.data.exitPass) {
           return {
             ok: false,
+            code: res.data?.code,
             error: res.error || 'Could not clear order with physical bill.',
           };
         }

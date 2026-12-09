@@ -8,6 +8,7 @@ import {
   mapRazorpayApiError,
   withRazorpayRetry,
 } from '../../lib/razorpay';
+import { getSessionFromRequest } from '../../lib/auth';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -30,6 +31,16 @@ export default async function handler(req: any, res: any) {
     });
   }
 
+  // Only the shopper who placed the order (or store staff) may check it
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({ ok: false, error: 'Authentication required. Please sign in.' });
+  }
+  const knownOrder = await dbGetOrderByRazorpayId(orderId);
+  if (!knownOrder || (session.role !== 'STORE_STAFF' && knownOrder.customerPhone !== session.phone)) {
+    return res.status(404).json({ ok: false, error: 'Order not found' });
+  }
+
   let rzpClient: Razorpay;
   try {
     rzpClient = createRazorpayClient().client;
@@ -44,7 +55,7 @@ export default async function handler(req: any, res: any) {
     );
     const items = payments?.items || [];
     const captured = items.find((p: any) => p?.status === 'captured');
-    let reconciledOrder = await dbGetOrderByRazorpayId(orderId);
+    let reconciledOrder: typeof knownOrder | null = knownOrder;
 
     if (captured && reconciledOrder && reconciledOrder.paymentStatus !== 'PAID') {
       reconciledOrder = await dbRecordRazorpayPaymentEvent({
@@ -64,7 +75,15 @@ export default async function handler(req: any, res: any) {
     return res.status(200).json({
       ok: true,
       order_id: orderId,
-      payments: items,
+      // Status only: Razorpay payment objects include card, email and phone details
+      payments: items.map((p: any) => ({
+        id: p?.id,
+        status: p?.status,
+        method: p?.method,
+        error_description: p?.error_description,
+        amount: p?.amount,
+        created_at: p?.created_at,
+      })),
       exitPass: reconciledOrder || undefined,
     });
   } catch (err: any) {

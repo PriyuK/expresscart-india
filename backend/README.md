@@ -15,6 +15,9 @@ This `backend/` folder is a **100% self-contained Vercel Serverless & Node.js Ba
 - `devServer.ts` — Local development server on port 4000 (`npm run api` from the project root). It runs the same `api/*` handlers Vercel deploys, so there is only one backend implementation.
 - `lib/runtimeConfig.ts` — Fail-closed checks: on deployed environments the backend refuses weak/missing secrets, the temp-file database and OTP codes in responses. `GET /api/health` lists any missing settings (names only).
 - `scripts/bootstrapManager.ts` — Creates the first store manager with a one-time PIN (`npm run bootstrap:manager -- --employee-id MGR-001 --name "..." --phone 98xxxxxxxx --store "..." --deactivate-demo`). Staff accounts are no longer seeded.
+- `lib/pricing.ts` — The only place a cart is priced: catalogue prices, weights and offers for online payment and counter checkout alike
+- `lib/rateLimit.ts` — Postgres-backed limits on OTP, staff/manager PIN and family PIN attempts (429 with `Retry-After`)
+- `lib/staffAuth.ts` — Manager approval (signed-in manager, or manager ID + PIN) for expired-pass overrides and refunds
 - `scripts/migrate.ts` — `npm run db:migrate` (add `-- --dry-run` to preview) and `npm run db:backfill`
 - `vercel.json` & `package.json` — Ready for standalone Vercel deployment
 

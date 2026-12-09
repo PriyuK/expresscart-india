@@ -11,13 +11,13 @@ import {
   dbUpsertUser,
   signExitPassPayload,
   verifyExitPassSignature,
-  SEED_PRODUCTS_BY_BARCODE,
-  computeBackendPromoDiscount,
   BackendExitPass,
   PaymentEventEntry,
 } from '../db/database';
 import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
 import { issueRazorpayRefund, mapRazorpayApiError } from '../lib/razorpay';
+import { newOrderId, priceCart } from '../lib/pricing';
+import { authorizeManagerAction } from '../lib/staffAuth';
 
 export const EXIT_PASS_EXPIRY_MINUTES = 45;
 
@@ -105,7 +105,15 @@ export default async function handler(req: any, res: any) {
     const phone = String(req.query?.phone || '').replace(/\D/g, '').slice(-10);
 
     if (orderId) {
+      // Staff can open any order; a shopper only their own
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        return res.status(401).json({ ok: false, error: 'Authentication required. Please sign in.' });
+      }
       const pass = await dbGetOrder(orderId);
+      if (pass && session.role !== 'STORE_STAFF' && pass.customerPhone !== session.phone) {
+        return res.status(404).json({ ok: false, error: 'Order not found' });
+      }
       if (pass) {
         return res.status(200).json({
           ok: true,
@@ -144,11 +152,14 @@ export default async function handler(req: any, res: any) {
   const { action } = body;
 
   if (action === 'checkout') {
+    // Counter checkout (low trust or shopper's choice). Billed at the counter, but
+    // the exit pass must still carry server-side prices, counts and weights.
+    const session = getSessionFromRequest(req);
+    if (!session || session.role !== 'SHOPPER') {
+      return res.status(401).json({ ok: false, error: 'Please sign in with your mobile number first.' });
+    }
     const {
       storeName,
-      paymentMethod = 'Pay at Counter',
-      customerName = 'Verified Shopper',
-      customerPhone = '9820411290',
       cart1Items = [],
       cart2Items = [],
       isFamilyOrder = false,
@@ -157,69 +168,34 @@ export default async function handler(req: any, res: any) {
       swappedUnpaidBarcodesInBasket = [],
     } = body;
 
-    const cleanPhone = String(customerPhone).replace(/\D/g, '').slice(-10);
-
-    const combinedMap: Record<string, any> = {};
-    [...cart1Items, ...cart2Items].forEach((item: any) => {
-      if (combinedMap[item.barcode]) {
-        combinedMap[item.barcode] = {
-          ...combinedMap[item.barcode],
-          quantity: combinedMap[item.barcode].quantity + item.quantity,
-        };
-      } else {
-        combinedMap[item.barcode] = { ...item };
-      }
-    });
-    const combinedItems = Object.values(combinedMap);
-
-    const cart1ItemCount = cart1Items.reduce(
-      (s: number, i: any) => s + i.quantity,
-      0
-    );
-    const cart1WeightGrams = cart1Items.reduce(
-      (s: number, i: any) => s + i.weightGrams * i.quantity,
-      0
-    );
-    const cart2ItemCount = cart2Items.reduce(
-      (s: number, i: any) => s + i.quantity,
-      0
-    );
-    const cart2WeightGrams = cart2Items.reduce(
-      (s: number, i: any) => s + i.weightGrams * i.quantity,
-      0
-    );
-
-    const totalItemCount = cart1ItemCount + cart2ItemCount;
-    const rawStoreTotal = combinedItems.reduce(
-      (s: number, i: any) => s + i.storePrice * i.quantity,
-      0
-    );
-    const totalMrp = combinedItems.reduce(
-      (s: number, i: any) => s + i.mrp * i.quantity,
-      0
-    );
-    const promoSavings = combinedItems.reduce((s: number, i: any) => {
-      const cat = SEED_PRODUCTS_BY_BARCODE[i.barcode];
-      return (
-        s +
-        computeBackendPromoDiscount(
-          { storePrice: i.storePrice, offerType: i.offerType || cat?.offerType },
-          i.quantity
-        )
-      );
-    }, 0);
-
-    const totalPrice = Math.max(0, rawStoreTotal - promoSavings);
-    const totalSavings = totalMrp - totalPrice;
-    const cartWeightGrams = cart1WeightGrams + cart2WeightGrams;
+    const cleanPhone = session.phone;
+    const priced = await priceCart(cart1Items, cart2Items);
+    if (!priced.ok) {
+      return res.status(priced.status).json({ ok: false, error: priced.error });
+    }
+    const {
+      combinedItems,
+      totalMrp,
+      promoSavings,
+      totalPrice,
+      totalSavings,
+      cart1ItemCount,
+      cart1WeightGrams,
+      cart2ItemCount,
+      cart2WeightGrams,
+      totalItemCount,
+      cartWeightGrams,
+    } = priced.cart;
 
     const user = await dbGetUser(cleanPhone);
 
-    const flagsList = Array.isArray(securityFlags) ? securityFlags : [];
+    const flagsList = Array.isArray(securityFlags) ? securityFlags.slice(0, 50) : [];
     const swappedList = Array.isArray(swappedUnpaidBarcodesInBasket)
-      ? swappedUnpaidBarcodesInBasket
+      ? swappedUnpaidBarcodesInBasket.slice(0, 50).map((b: any) => String(b))
       : [];
-    const trustDelta = computeCheckoutTrustDelta(flagsList, swappedList.length);
+    // Phone-reported flags can only lower the shopper's own score here; trust is
+    // earned through verified exits, not by repeating counter checkouts.
+    const trustDelta = Math.min(0, computeCheckoutTrustDelta(flagsList, swappedList.length));
     const updatedTrustScore = Math.max(
       0,
       Math.min(100, (user?.trustScore ?? 95) + trustDelta)
@@ -237,7 +213,7 @@ export default async function handler(req: any, res: any) {
 
     const resolvedPaymentMethod = 'Pay at Counter';
 
-    if (user) {
+    if (user && updatedTrustScore !== user.trustScore) {
       user.trustScore = updatedTrustScore;
       await dbUpsertUser(user);
     }
@@ -262,24 +238,20 @@ export default async function handler(req: any, res: any) {
       auditItems = [...topFixed, randPick];
     }
 
-    const randomSuffix = Math.floor(100000 + Math.random() * 900000);
-    const orderId = `EXP-IN-${randomSuffix}`;
-    const upiRef = `${String(resolvedPaymentMethod)
-      .replace(/\s+/g, '')
-      .toUpperCase()}-${Date.now().toString().slice(-6)}`;
+    const orderId = newOrderId();
+    const upiRef = `PAYATCOUNTER-${Date.now().toString().slice(-6)}`;
     const timestamp = new Date().toISOString();
 
+    const resolvedStoreName = String(storeName || '').trim() || 'Reliance/DMart Express Pilot - Store #01';
     const signature = signExitPassPayload({
       orderId,
-      storeName: storeName || 'Reliance/DMart Express Pilot - Store #01',
+      storeName: resolvedStoreName,
       totalPrice,
       totalItemCount,
       cartWeightGrams,
       customerPhone: cleanPhone,
     });
 
-    const resolvedStoreName =
-      storeName || 'Reliance/DMart Express Pilot - Store #01';
     const { stores: catalogStores } = await dbGetCatalogAndStores();
     const matchedStore = catalogStores.find(
       (b) => b.name === resolvedStoreName || b.shortName === resolvedStoreName
@@ -293,7 +265,7 @@ export default async function handler(req: any, res: any) {
       timestamp,
       upiRef,
       paymentMethod: resolvedPaymentMethod,
-      customerName: user?.name || customerName,
+      customerName: user?.name || session.name,
       customerPhone: cleanPhone,
       customerTrustScore: updatedTrustScore,
       signature,
@@ -313,13 +285,13 @@ export default async function handler(req: any, res: any) {
       allPaidItems: combinedItems,
       securityFlags: flagsList,
       actualPhysicalItemsInCart: [
-        ...combinedItems.map((i: any) => i.barcode),
+        ...combinedItems.map((i) => i.barcode),
         ...swappedList,
       ],
       exitVerified: false,
-      requiresCounterCheckout: forceCounter,
-      verificationMode: forceCounter ? 'COUNTER_HANDOFF' : 'QR_GATE_SCAN',
-      counterStatus: forceCounter ? 'SENT_TO_COUNTER' : 'NONE',
+      requiresCounterCheckout: true,
+      verificationMode: 'COUNTER_HANDOFF',
+      counterStatus: 'SENT_TO_COUNTER',
     };
 
     await dbSaveOrder(exitPass);
@@ -377,8 +349,18 @@ export default async function handler(req: any, res: any) {
         exitPass: existing,
       });
     }
+    if (validity.isExpired && overrideExpired) {
+      const approval = await authorizeManagerAction(req, res, staffSession, body, 'Approving an expired pass');
+      if (!approval) return;
+      console.info(
+        `[ExpressCart] Expired pass ${cleanOrderId} approved by ${staffSession.employeeId} with manager ${approval.approvedBy}`
+      );
+    }
 
-    const staffId = staffSession.employeeId || 'EMP-101';
+    const staffId = staffSession.employeeId;
+    if (!staffId) {
+      return res.status(401).json({ ok: false, error: 'Staff session is missing an employee ID. Please sign in again.' });
+    }
     const updated = await dbMarkOrderVerified(cleanOrderId, String(staffId));
     if (!updated) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
@@ -411,7 +393,21 @@ export default async function handler(req: any, res: any) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
     }
 
-    const staffId = String(staffSession.employeeId || 'EMP-101');
+    const staffId = String(staffSession.employeeId || '');
+    if (!staffId) {
+      return res.status(401).json({ ok: false, error: 'Staff session is missing an employee ID. Please sign in again.' });
+    }
+    if (
+      resolutionType !== 'COUNTER_HANDOFF_PAID' &&
+      resolutionType !== 'COUNTER_ADDON_PAID' &&
+      resolutionType !== 'COUNTER_FULL_REBILL_REFUND'
+    ) {
+      return res.status(400).json({ ok: false, error: 'Unknown counter resolution type.' });
+    }
+    if (resolutionType === 'COUNTER_FULL_REBILL_REFUND' && !existing.razorpayRefundId) {
+      const approval = await authorizeManagerAction(req, res, staffSession, body, 'A refund');
+      if (!approval) return;
+    }
     const cleanBillRef =
       String(physicalBillRef || '').trim() ||
       `POS-${Date.now().toString().slice(-4)}`;
@@ -478,8 +474,8 @@ export default async function handler(req: any, res: any) {
   if (action === 'reverse-spot-scan') {
     const staffSession = requireStaffSession(req, res);
     if (!staffSession) return;
-    const { orderId, scannedBarcode, fallbackPass } = body;
-    const pass = (await dbGetOrder(orderId)) || fallbackPass;
+    const { orderId, scannedBarcode } = body;
+    const pass = await dbGetOrder(String(orderId || '').trim());
     const catItem = await dbGetProductByBarcode(String(scannedBarcode || '').trim());
 
     if (!pass || !catItem) {

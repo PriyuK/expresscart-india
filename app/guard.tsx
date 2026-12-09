@@ -65,7 +65,7 @@ const OFFER_OPTIONS: { value: OfferType; label: string }[] = [
   { value: 'NONE', label: 'Regular store price' },
   { value: 'BOGO', label: 'Buy 1 get 1 free' },
   { value: 'BUY_2_EXTRA_10_OFF', label: 'Buy 2, save 10%' },
-  { value: 'BUY_3_GET_15_OFF', label: 'Buy 3, save ₹15' },
+  { value: 'BUY_3_GET_15_OFF', label: 'Buy 3+, save 15%' },
 ];
 
 function getTrustTierMeta(trustScore?: number, flagsCount = 0) {
@@ -199,10 +199,37 @@ export default function GuardAuditScreen() {
     markOrderExitVerified,
     sendOrderToCounter,
     verifyOrderWithPhysicalBill,
+    isManager,
   } = useCartStore();
 
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+
+  const renderManagerApprovalFields = () =>
+    isManager ? null : (
+      <View style={{ gap: SPACING.sm, marginTop: SPACING.sm }}>
+        <Text style={styles.tabBtnText}>Manager approval needed</Text>
+        <TextInput
+          style={styles.lookupInput}
+          value={managerIdInput}
+          onChangeText={(t) => setManagerIdInput(t.toUpperCase())}
+          placeholder="Manager employee ID"
+          placeholderTextColor={COLORS.textSecondary}
+          autoCapitalize="characters"
+          autoCorrect={false}
+        />
+        <TextInput
+          style={styles.lookupInput}
+          value={managerPinInput}
+          onChangeText={(t) => setManagerPinInput(t.replace(/\D/g, '').slice(0, 6))}
+          placeholder="Manager PIN"
+          placeholderTextColor={COLORS.textSecondary}
+          keyboardType="number-pad"
+          secureTextEntry
+          maxLength={6}
+        />
+      </View>
+    );
 
   const [staffTab, setStaffTab] = useState<'gate' | 'inventory'>('gate');
 
@@ -226,6 +253,21 @@ export default function GuardAuditScreen() {
   } | null>(null);
   const [scaleError, setScaleError] = useState<string | null>(null);
   const [physicalBillInput, setPhysicalBillInput] = useState('');
+  // Manager approval for expired-pass overrides and refunds when the signed-in
+  // staff member is not a manager. Cleared after each use; never stored.
+  const [managerIdInput, setManagerIdInput] = useState('');
+  const [managerPinInput, setManagerPinInput] = useState('');
+  const managerApproval = () =>
+    isManager
+      ? {}
+      : {
+          managerEmployeeId: managerIdInput.trim().toUpperCase(),
+          managerPin: managerPinInput.trim(),
+        };
+  const clearManagerApproval = () => {
+    setManagerIdInput('');
+    setManagerPinInput('');
+  };
   const [counterClearLoading, setCounterClearLoading] = useState(false);
   const [counterClearError, setCounterClearError] = useState<string | null>(null);
   const [counterResolutionMode, setCounterResolutionMode] = useState<
@@ -938,26 +980,28 @@ export default function GuardAuditScreen() {
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[
-              styles.tabBtn,
-              staffTab === 'inventory' && styles.tabBtnActive,
-            ]}
-            onPress={() => setStaffTab('inventory')}
-          >
-            <Text
+          {isManager && (
+            <TouchableOpacity
               style={[
-                styles.tabBtnText,
-                staffTab === 'inventory' && styles.tabBtnTextActive,
+                styles.tabBtn,
+                staffTab === 'inventory' && styles.tabBtnActive,
               ]}
+              onPress={() => setStaffTab('inventory')}
             >
-              Store items ({catalogCache.length})
-            </Text>
-          </TouchableOpacity>
+              <Text
+                style={[
+                  styles.tabBtnText,
+                  staffTab === 'inventory' && styles.tabBtnTextActive,
+                ]}
+              >
+                Store items ({catalogCache.length})
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
-      {staffTab === 'gate' ? (
+      {staffTab === 'gate' || !isManager ? (
         !scannedPass ? (
           <ScrollView
             style={{ flex: 1 }}
@@ -1230,29 +1274,31 @@ export default function GuardAuditScreen() {
                           -30 trust penalty
                         </Text>
                       </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.choiceChip}
-                        onPress={() => {
-                          const targetPhone =
-                            scannedPass.customerPhone || '9820411290';
-                          const currentScore =
-                            scannedPass.customerTrustScore ?? 95;
-                          const resetDelta = 95 - currentScore;
-                          setScannedPass((prev) =>
-                            prev ? { ...prev, customerTrustScore: 95 } : prev
-                          );
-                          callBackendApi('/api/auth', {
-                            method: 'POST',
-                            body: {
-                              action: 'adjust-trust',
-                              phone: targetPhone,
-                              trustDelta: resetDelta,
-                            },
-                          });
-                        }}
-                      >
-                        <Text style={styles.choiceChipText}>Reset 95</Text>
-                      </TouchableOpacity>
+                      {isManager && (
+                        <TouchableOpacity
+                          style={styles.choiceChip}
+                          onPress={() => {
+                            const targetPhone =
+                              scannedPass.customerPhone || '9820411290';
+                            const currentScore =
+                              scannedPass.customerTrustScore ?? 95;
+                            const resetDelta = 95 - currentScore;
+                            setScannedPass((prev) =>
+                              prev ? { ...prev, customerTrustScore: 95 } : prev
+                            );
+                            callBackendApi('/api/auth', {
+                              method: 'POST',
+                              body: {
+                                action: 'adjust-trust',
+                                phone: targetPhone,
+                                trustDelta: resetDelta,
+                              },
+                            });
+                          }}
+                        >
+                          <Text style={styles.choiceChipText}>Reset 95</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
                   </View>
 
@@ -1583,6 +1629,10 @@ export default function GuardAuditScreen() {
                   </Text>
                 </TouchableOpacity>
 
+                {counterResolutionMode === 'COUNTER_FULL_REBILL_REFUND' &&
+                  !scannedPass.razorpayRefundId &&
+                  renderManagerApprovalFields()}
+
                 <TouchableOpacity
                   style={[styles.secondaryOutlineBtn, styles.accentFillBtn]}
                   activeOpacity={0.85}
@@ -1599,8 +1649,14 @@ export default function GuardAuditScreen() {
                       physicalBillRef: billRef,
                       resolutionType: counterResolutionMode,
                       staffId: userProfile?.employeeId,
+                      ...(counterResolutionMode === 'COUNTER_FULL_REBILL_REFUND'
+                        ? managerApproval()
+                        : {}),
                     });
                     setCounterClearLoading(false);
+                    if (counterResolutionMode === 'COUNTER_FULL_REBILL_REFUND') {
+                      clearManagerApproval();
+                    }
                     if (!res.ok || !res.exitPass) {
                       setCounterClearError(
                         res.error || 'Could not clear order or issue refund.'
@@ -1792,6 +1848,7 @@ export default function GuardAuditScreen() {
                     </Text>
                   </TouchableOpacity>
 
+                  {isExpiredPass && !openedAsAlreadyUsed && !gateApproved && renderManagerApprovalFields()}
                   {isExpiredPass && !openedAsAlreadyUsed && !gateApproved && (
                     <TouchableOpacity
                       style={[styles.secondaryOutlineBtn, { marginTop: SPACING.sm }]}
@@ -1802,9 +1859,10 @@ export default function GuardAuditScreen() {
                         const overrideRes = await markOrderExitVerified(
                           scannedPass.orderId,
                           userProfile?.employeeId,
-                          { overrideExpired: true }
+                          { overrideExpired: true, ...managerApproval() }
                         );
                         setApproveLoading(false);
+                        clearManagerApproval();
                         if (!overrideRes.ok) {
                           setApproveError(
                             overrideRes.error || 'Override failed.'

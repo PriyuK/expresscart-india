@@ -57,6 +57,8 @@ export interface BackendFamilySession {
   hostName: string;
   hostPhone: string;
   memberName: string;
+  /** Phone of the signed-in shopper who joined with the PIN (cart #2). */
+  memberPhone?: string;
   isActive: boolean;
   createdAt: string;
 }
@@ -348,6 +350,8 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_by_name TEXT`,
         sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`,
         sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS paid_exit_pass JSONB`,
+        sql`ALTER TABLE family_sessions ADD COLUMN IF NOT EXISTS member_phone TEXT`,
+        sql`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, window_start TIMESTAMPTZ NOT NULL, hits INTEGER NOT NULL)`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_by_staff_id TEXT`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS requires_counter_checkout BOOLEAN NOT NULL DEFAULT FALSE`,
@@ -985,6 +989,7 @@ export async function dbGetFamilyRoom(pinCode: string): Promise<BackendFamilyRoo
           hostName: r.host_name,
           hostPhone: r.host_phone,
           memberName: r.member_name,
+          memberPhone: r.member_phone || undefined,
           isActive: Boolean(r.is_active),
           createdAt: new Date(r.updated_at).toLocaleTimeString(),
         },
@@ -1013,7 +1018,7 @@ export async function dbUpsertFamilyRoom(
     const sql = getSql()!;
     await sql`
       INSERT INTO family_sessions (
-        pin_code, session_id, host_name, host_phone, member_name, is_active,
+        pin_code, session_id, host_name, host_phone, member_name, member_phone, is_active,
         cart1_items, cart2_items, paid_order_id, paid_by_name, paid_at, paid_exit_pass, updated_at
       )
       VALUES (
@@ -1022,6 +1027,7 @@ export async function dbUpsertFamilyRoom(
         ${room.session.hostName},
         ${room.session.hostPhone},
         ${room.session.memberName},
+        ${room.session.memberPhone || null},
         ${room.session.isActive},
         ${JSON.stringify(room.cart1Items)}::jsonb,
         ${JSON.stringify(room.cart2Items)}::jsonb,
@@ -1036,6 +1042,7 @@ export async function dbUpsertFamilyRoom(
         host_name = EXCLUDED.host_name,
         host_phone = EXCLUDED.host_phone,
         member_name = EXCLUDED.member_name,
+        member_phone = EXCLUDED.member_phone,
         is_active = EXCLUDED.is_active,
         cart1_items = EXCLUDED.cart1_items,
         cart2_items = EXCLUDED.cart2_items,
@@ -1829,3 +1836,53 @@ export {
   SEED_PRODUCTS_BY_BARCODE,
   computeBackendPromoDiscount,
 };
+
+// --- Rate limiting -----------------------------------------------------------
+const _memoryRateLimits = new Map<string, { windowStart: number; hits: number }>();
+
+/** $1 = key, $2 = window in seconds. Exported so tests can run it on a real Postgres. */
+export const RATE_LIMIT_HIT_SQL = `
+  INSERT INTO rate_limits (key, window_start, hits) VALUES ($1, NOW(), 1)
+  ON CONFLICT (key) DO UPDATE SET
+    hits = CASE WHEN rate_limits.window_start <= NOW() - make_interval(secs => $2::int)
+                THEN 1 ELSE rate_limits.hits + 1 END,
+    window_start = CASE WHEN rate_limits.window_start <= NOW() - make_interval(secs => $2::int)
+                THEN NOW() ELSE rate_limits.window_start END
+  RETURNING hits, window_start`;
+
+/**
+ * Counts one hit for `key` in a fixed window and returns the hit count and when
+ * the window resets. Stored in Postgres so limits hold across serverless
+ * instances; kept in memory for local development without a database.
+ */
+export async function dbHitRateLimit(
+  key: string,
+  windowSec: number
+): Promise<{ hits: number; resetAt: number }> {
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    const sql = getSql()!;
+    const rows = (await sql.query(RATE_LIMIT_HIT_SQL, [key, windowSec])) as any[];
+    if (Math.random() < 0.01) {
+      await sql`DELETE FROM rate_limits WHERE window_start < NOW() - INTERVAL '2 days'`.catch(() => {});
+    }
+    const row = rows[0] || { hits: 1, window_start: new Date() };
+    return {
+      hits: Number(row.hits) || 1,
+      resetAt: new Date(row.window_start).getTime() + windowSec * 1000,
+    };
+  }
+  const now = Date.now();
+  const current = _memoryRateLimits.get(key);
+  if (!current || current.windowStart + windowSec * 1000 <= now) {
+    _memoryRateLimits.set(key, { windowStart: now, hits: 1 });
+    return { hits: 1, resetAt: now + windowSec * 1000 };
+  }
+  current.hits += 1;
+  return { hits: current.hits, resetAt: current.windowStart + windowSec * 1000 };
+}
+
+/** Test helper: forget in-memory rate-limit counters. */
+export function _resetMemoryRateLimits(): void {
+  _memoryRateLimits.clear();
+}
