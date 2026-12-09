@@ -149,7 +149,11 @@ export interface ExitPassPayload {
 export const COUNTER_CHECKOUT_TRUST_THRESHOLD = 40;
 
 interface CartState {
-  // Theme State
+  // Theme State. themeMode is the shopper's choice; isDarkMode is the resolved
+  // result (kept up to date with the phone's setting when themeMode is 'system').
+  themeMode: 'system' | 'light' | 'dark';
+  setThemeMode: (mode: 'system' | 'light' | 'dark', systemIsDark?: boolean) => void;
+  syncSystemTheme: (systemIsDark: boolean) => void;
   isDarkMode: boolean;
   toggleDarkMode: () => void;
 
@@ -381,8 +385,14 @@ function buildCartItemFromCatalog(
 export const useCartStore = create<CartState>()(
   persist(
     (set, get) => ({
+      themeMode: 'system',
+      setThemeMode: (mode, systemIsDark = false) =>
+        set({ themeMode: mode, isDarkMode: mode === 'system' ? systemIsDark : mode === 'dark' }),
+      syncSystemTheme: (systemIsDark) =>
+        set((state) => (state.themeMode === 'system' && state.isDarkMode !== systemIsDark ? { isDarkMode: systemIsDark } : {})),
       isDarkMode: false,
-      toggleDarkMode: () => set((state) => ({ isDarkMode: !state.isDarkMode })),
+      toggleDarkMode: () =>
+        set((state) => ({ isDarkMode: !state.isDarkMode, themeMode: state.isDarkMode ? 'light' : 'dark' })),
       legalAccepted: true,
       legalAcceptedAt: undefined,
       setLegalAccepted: (accepted: boolean) => {

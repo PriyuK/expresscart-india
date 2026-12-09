@@ -1,16 +1,8 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import {
-  StyleSheet,
-  Text,
-  View,
-  TouchableOpacity,
-  TextInput,
-  ScrollView,
-  SafeAreaView,
-  Platform,
-} from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ChevronRight, LogOut, Check } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Check, FileText, LifeBuoy, LogOut, Ticket, Trash2 } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
   isFirebasePhoneAuthConfigured,
@@ -28,21 +20,14 @@ import {
   retryMsg91Otp,
   resetMsg91OtpSession,
 } from '../utils/msg91OtpWidget';
-import {
-  ThemeColors,
-  getThemeColors,
-  FONTS,
-  TYPOGRAPHY,
-  SPACING,
-  RADIUS,
-  ICON,
-  TOUCH_TARGET,
-} from '../theme/tokens';
+import { SPACE } from '../theme/ec';
+import { Button, Card, Field, Row, ScreenHeader, Text, useTheme } from '../components/ui';
 
 export default function AuthScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { c } = useTheme();
   const {
-    isDarkMode,
     legalAccepted,
     setLegalAccepted,
     userProfile,
@@ -55,8 +40,6 @@ export default function AuthScreen() {
     logoutUser,
   } = useCartStore();
 
-  const COLORS = getThemeColors(isDarkMode);
-  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
 
   const [name, setName] = useState(userProfile?.name || '');
   const [phone, setPhone] = useState(userProfile?.phone || '');
@@ -260,707 +243,292 @@ export default function AuthScreen() {
     router.replace('/');
   };
 
-  const userInitial =
-    userProfile?.name ? userProfile.name.trim().charAt(0).toUpperCase() : 'U';
+  const resetOtpStep = () => {
+    clearFirebasePhoneSession();
+    resetMsg91OtpSession();
+    setOtpSent(false);
+    setOtpInput('');
+    setPilotOtpHint(null);
+    setStatusHint(null);
+    setResendCooldownSec(0);
+    setRetryCountUsed(0);
+    setErrorMsg(null);
+  };
+  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const page = { paddingHorizontal: SPACE.lg, paddingTop: insets.top + SPACE.lg, paddingBottom: insets.bottom + SPACE.xxxl };
+  const userInitial = userProfile?.name ? userProfile.name.trim().charAt(0).toUpperCase() : 'U';
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {isSignedIn && userProfile ? (
-          userProfile.role === 'STORE_STAFF' ? (
-            /* A staff sign-in from before the apps were split (the layout signs these out) */
-            <View>
-              <Text style={styles.pageBody}>Store staff use the ExpressCart Staff app.</Text>
-              <TouchableOpacity style={styles.signOutRow} onPress={logoutUser} activeOpacity={0.7}>
-                <LogOut size={ICON.size} color={COLORS.danger} strokeWidth={ICON.strokeWidth} />
-                <Text style={styles.signOutText}>Sign out</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            /* SIGNED-IN SHOPPER */
-            <View>
-              <View style={styles.profileHeader}>
-                <View style={styles.avatarLarge}>
-                  <Text style={styles.avatarInitialText}>{userInitial}</Text>
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.profileName} numberOfLines={1}>
-                    {userProfile.name}
-                  </Text>
-                  <Text style={styles.profileMeta}>+91 {userProfile.phone}</Text>
-                </View>
-              </View>
+  // SIGNED IN: profile
+  if (isSignedIn && userProfile) {
+    if (userProfile.role === 'STORE_STAFF') {
+      return (
+        <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={page}>
+          <ScreenHeader title="Account" onBack={goBack} />
+          <Text tone="muted">Store staff use the ExpressCart Staff app.</Text>
+          <Button label="Sign out" kind="danger" style={{ marginTop: SPACE.xl }} onPress={logoutUser} />
+        </ScrollView>
+      );
+    }
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={page} showsVerticalScrollIndicator={false}>
+        <ScreenHeader title="Your account" onBack={goBack} />
 
-              <TouchableOpacity
-                style={styles.primaryButton}
-                onPress={() => router.push('/shop')}
-                activeOpacity={0.88}
-              >
-                <Text style={styles.primaryButtonLabel}>Start shopping</Text>
-              </TouchableOpacity>
-
-              <View style={styles.plainListSection}>
-                <TouchableOpacity
-                  style={styles.plainListRow}
-                  onPress={() => router.push('/orders')}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.plainListLabel}>Passes & receipts</Text>
-                  <ChevronRight
-                    size={ICON.size}
-                    color={COLORS.textSecondary}
-                    strokeWidth={ICON.strokeWidth}
-                  />
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.plainListRow, styles.plainListDivider]}
-                  onPress={() => router.push('/legal')}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.plainListLabel}>
-                    Terms, privacy & refund policy
-                  </Text>
-                  <ChevronRight
-                    size={ICON.size}
-                    color={COLORS.textSecondary}
-                    strokeWidth={ICON.strokeWidth}
-                  />
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.plainListRow, styles.plainListDivider]}
-                  onPress={() => router.push('/legal?tab=contact')}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.plainListLabel}>
-                    Contact & grievance desk
-                  </Text>
-                  <ChevronRight
-                    size={ICON.size}
-                    color={COLORS.textSecondary}
-                    strokeWidth={ICON.strokeWidth}
-                  />
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.plainListRow, styles.plainListDivider]}
-                  onPress={logoutUser}
-                  activeOpacity={0.7}
-                >
-                  <Text style={[styles.plainListLabel, { color: COLORS.danger }]}>
-                    Sign out
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.plainListRow, styles.plainListDivider]}
-                  onPress={() => {
-                    setDeleteFeedback(null);
-                    setConfirmDeleteOpen((prev) => !prev);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Text style={[styles.plainListLabel, { color: COLORS.danger }]}>
-                    Delete my account & data
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {confirmDeleteOpen && (
-                <View style={styles.deleteConfirmCard}>
-                  <Text style={styles.deleteConfirmTitle}>
-                    Permanently delete your account?
-                  </Text>
-                  <Text style={styles.deleteConfirmBody}>
-                    This removes your profile, mobile number, and OTP records
-                    under India’s DPDP Act 2023. Tax totals on past GST
-                    invoices remain anonymized as required by law.
-                  </Text>
-                  {deleteFeedback && (
-                    <Text style={styles.errorText}>{deleteFeedback}</Text>
-                  )}
-                  <View style={styles.deleteActionsRow}>
-                    <TouchableOpacity
-                      style={styles.deleteCancelBtn}
-                      disabled={deletingAccount}
-                      onPress={() => setConfirmDeleteOpen(false)}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.deleteCancelText}>Cancel</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.deleteConfirmBtn}
-                      disabled={deletingAccount}
-                      onPress={async () => {
-                        setDeleteFeedback(null);
-                        setDeletingAccount(true);
-                        const res = await deleteMyAccount();
-                        setDeletingAccount(false);
-                        if (!res.ok) {
-                          setDeleteFeedback(
-                            res.error || 'Could not delete account right now.'
-                          );
-                          return;
-                        }
-                        setConfirmDeleteOpen(false);
-                        setName('');
-                        setPhone('');
-                        setOtpSent(false);
-                        setOtpInput('');
-                        setStatusHint(
-                          'Your account and personal data have been permanently deleted.'
-                        );
-                      }}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.deleteConfirmBtnText}>
-                        {deletingAccount ? 'Deleting...' : 'Confirm delete'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </View>
-          )
-        ) : (
-          /* SIGN-IN FLOW */
-          <View>
-            <View style={styles.introBlock}>
-              <Text style={styles.pageTitle}>
-                Sign in
-              </Text>
-              <Text style={styles.pageBody}>
-                {usingMsg91Sms
-                  ? 'Enter your mobile number to receive a 4-digit SMS OTP.'
-                  : 'Enter your mobile number to receive a 6-digit verification OTP.'}
-              </Text>
-            </View>
-
-              <View style={styles.formSection}>
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.fieldLabel}>Your name</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={name}
-                    onChangeText={setName}
-                    placeholder="Aarav Sharma"
-                    placeholderTextColor={COLORS.textSecondary}
-                    editable={!otpSent}
-                  />
-                </View>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.fieldLabel}>Mobile number</Text>
-                  <View style={styles.phoneInputRow}>
-                    <View style={styles.countryPrefix}>
-                      <Text style={styles.countryPrefixText}>+91</Text>
-                    </View>
-                    <TextInput
-                      style={[styles.textInput, { flex: 1 }]}
-                      value={phone}
-                      onChangeText={(t) =>
-                        setPhone(t.replace(/\D/g, '').slice(0, 10))
-                      }
-                      placeholder="10-digit mobile number"
-                      placeholderTextColor={COLORS.textSecondary}
-                      keyboardType="phone-pad"
-                      maxLength={10}
-                      editable={!otpSent}
-                    />
-                  </View>
-                </View>
-
-                {otpSent && (
-                  <View style={styles.fieldGroup}>
-                    <Text style={styles.fieldLabel}>
-                      {otpLength}-digit OTP sent to +91 {phone}
-                    </Text>
-                    {pilotOtpHint && (
-                      <View style={styles.pilotBanner}>
-                        <Text style={styles.pilotBannerText}>
-                          SMS gateway not configured · Pilot OTP: {pilotOtpHint}
-                        </Text>
-                      </View>
-                    )}
-                    <TextInput
-                      style={[styles.textInput, styles.otpTextInput]}
-                      value={otpInput}
-                      onChangeText={(t) =>
-                        setOtpInput(t.replace(/\D/g, '').slice(0, otpLength))
-                      }
-                      placeholder={'•'.repeat(otpLength)}
-                      placeholderTextColor={COLORS.textSecondary}
-                      keyboardType="numeric"
-                      maxLength={otpLength}
-                      autoFocus
-                      autoComplete="one-time-code"
-                      textContentType="oneTimeCode"
-                      onSubmitEditing={handleVerifyOtp}
-                    />
-                    {statusHint && (
-                      <Text style={styles.statusHintText}>{statusHint}</Text>
-                    )}
-                  </View>
-                )}
-
-                <View style={styles.consentRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.consentCheckbox,
-                      legalAccepted && styles.consentCheckboxChecked,
-                    ]}
-                    onPress={() => {
-                      setLegalAccepted(!legalAccepted);
-                      setErrorMsg(null);
-                    }}
-                    activeOpacity={0.75}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: legalAccepted }}
-                  >
-                    {legalAccepted && (
-                      <Check
-                        size={14}
-                        color={COLORS.white}
-                        strokeWidth={ICON.strokeWidth}
-                      />
-                    )}
-                  </TouchableOpacity>
-
-                  <View style={styles.consentTextWrap}>
-                    <Text style={styles.consentText}>
-                      I agree to the{' '}
-                      <Text
-                        style={styles.consentLink}
-                        onPress={() => router.push('/legal?tab=terms')}
-                      >
-                        Terms & Conditions
-                      </Text>
-                      ,{' '}
-                      <Text
-                        style={styles.consentLink}
-                        onPress={() => router.push('/legal?tab=privacy')}
-                      >
-                        Privacy Policy
-                      </Text>
-                      , and{' '}
-                      <Text
-                        style={styles.consentLink}
-                        onPress={() => router.push('/legal?tab=refunds')}
-                      >
-                        Refund Policy
-                      </Text>{' '}
-                      (incl. exit gate verification).
-                    </Text>
-                  </View>
-                </View>
-
-                {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
-
-                <TouchableOpacity
-                  style={styles.primaryButton}
-                  disabled={isSubmitting}
-                  onPress={otpSent ? handleVerifyOtp : handleRequestOtp}
-                  activeOpacity={0.88}
-                >
-                  <Text style={styles.primaryButtonLabel}>
-                    {!otpSent
-                      ? isSubmitting
-                        ? 'Sending OTP...'
-                        : 'Send OTP'
-                      : isSubmitting
-                      ? 'Verifying...'
-                      : 'Verify & continue'}
-                  </Text>
-                </TouchableOpacity>
-
-                {otpSent && (
-                  <View style={styles.otpActionsRow}>
-                    {usingMsg91Sms ? (
-                      resendCooldownSec > 0 ? (
-                        <Text style={styles.cooldownText}>
-                          Resend OTP in {resendCooldownSec}s
-                        </Text>
-                      ) : retryCountUsed < maxRetries ? (
-                        <View style={styles.resendGroup}>
-                          <TouchableOpacity
-                            style={styles.otpActionLink}
-                            disabled={isSubmitting}
-                            onPress={() => handleRetryMsg91Otp('11')}
-                          >
-                            <Text style={styles.switchRoleText}>Resend SMS</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={styles.otpActionLink}
-                            disabled={isSubmitting}
-                            onPress={() => handleRetryMsg91Otp('12')}
-                          >
-                            <Text style={styles.switchRoleText}>WhatsApp</Text>
-                          </TouchableOpacity>
-                        </View>
-                      ) : (
-                        <Text style={styles.cooldownText}>
-                          Resend limit reached
-                        </Text>
-                      )
-                    ) : (
-                      <TouchableOpacity
-                        style={styles.otpActionLink}
-                        disabled={isSubmitting}
-                        onPress={handleRequestOtp}
-                      >
-                        <Text style={styles.switchRoleText}>Resend OTP</Text>
-                      </TouchableOpacity>
-                    )}
-                    <TouchableOpacity
-                      style={styles.otpActionLink}
-                      onPress={() => {
-                        clearFirebasePhoneSession();
-                        resetMsg91OtpSession();
-                        setOtpSent(false);
-                        setOtpInput('');
-                        setPilotOtpHint(null);
-                        setStatusHint(null);
-                        setResendCooldownSec(0);
-                        setRetryCountUsed(0);
-                        setErrorMsg(null);
-                      }}
-                    >
-                      <Text style={styles.switchRoleText}>
-                        Change number
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-
-                <View nativeID={RECAPTCHA_CONTAINER_ID} />
-              </View>
-
-            {Platform.OS === 'web' ? (
-              <TouchableOpacity
-                style={styles.switchRoleLink}
-                onPress={() => {
-                  if (typeof window !== 'undefined') window.location.assign('/staff');
-                }}
-              >
-                <Text style={styles.switchRoleText}>Store staff? Open ExpressCart Staff</Text>
-              </TouchableOpacity>
-            ) : null}
+        <Card style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE.lg }}>
+          <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: c.greenSoft, alignItems: 'center', justifyContent: 'center' }}>
+            <Text variant="title" tone="green">
+              {userInitial}
+            </Text>
           </View>
-        )}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text variant="heading" numberOfLines={1}>
+              {userProfile.name}
+            </Text>
+            <Text tone="muted">+91 {userProfile.phone}</Text>
+          </View>
+        </Card>
+
+        <Button label="Start shopping" style={{ marginTop: SPACE.xl }} onPress={() => router.push('/shop')} />
+
+        <Card style={{ marginTop: SPACE.xl, paddingVertical: SPACE.xs }}>
+          <Row icon={<Ticket size={20} color={c.text} strokeWidth={2} />} title="Passes and receipts" onPress={() => router.push('/orders')} />
+          <Row icon={<FileText size={20} color={c.text} strokeWidth={2} />} title="Terms, privacy and refunds" onPress={() => router.push('/legal')} divider />
+          <Row icon={<LifeBuoy size={20} color={c.text} strokeWidth={2} />} title="Help and complaints" onPress={() => router.push('/legal?tab=contact')} divider />
+        </Card>
+
+        <Card style={{ marginTop: SPACE.lg, paddingVertical: SPACE.xs }}>
+          <Row icon={<LogOut size={20} color={c.danger} strokeWidth={2} />} title="Sign out" danger onPress={logoutUser} />
+          <Row
+            icon={<Trash2 size={20} color={c.danger} strokeWidth={2} />}
+            title="Delete my account and data"
+            danger
+            divider
+            onPress={() => {
+              setDeleteFeedback(null);
+              setConfirmDeleteOpen((prev) => !prev);
+            }}
+          />
+        </Card>
+
+        {confirmDeleteOpen ? (
+          <Card tone="danger" style={{ marginTop: SPACE.lg, gap: SPACE.sm }}>
+            <Text variant="heading" tone="danger">
+              Delete your account for good?
+            </Text>
+            <Text variant="caption" tone="danger">
+              This removes your name, mobile number and sign-in records, as India's data protection law (DPDP Act 2023)
+              allows. Bill totals stay on past GST invoices without your name, because tax law requires it.
+            </Text>
+            {deleteFeedback ? (
+              <Text variant="label" tone="danger">
+                {deleteFeedback}
+              </Text>
+            ) : null}
+            <View style={{ flexDirection: 'row', gap: SPACE.sm, marginTop: SPACE.sm }}>
+              <Button label="Keep it" kind="secondary" size="md" style={{ flex: 1 }} disabled={deletingAccount} onPress={() => setConfirmDeleteOpen(false)} />
+              <Button
+                label="Delete"
+                kind="danger"
+                size="md"
+                style={{ flex: 1, backgroundColor: c.danger }}
+                loading={deletingAccount}
+                onPress={async () => {
+                  setDeleteFeedback(null);
+                  setDeletingAccount(true);
+                  const res = await deleteMyAccount();
+                  setDeletingAccount(false);
+                  if (!res.ok) {
+                    setDeleteFeedback(res.error || 'Could not delete your account right now.');
+                    return;
+                  }
+                  setConfirmDeleteOpen(false);
+                  setName('');
+                  setPhone('');
+                  setOtpSent(false);
+                  setOtpInput('');
+                  setStatusHint('Your account and personal data have been deleted.');
+                }}
+              />
+            </View>
+          </Card>
+        ) : null}
       </ScrollView>
-    </SafeAreaView>
+    );
+  }
+
+  // SIGN IN
+  const cleanPhone = phone.replace(/\D/g, '');
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: c.bg }}
+      contentContainerStyle={page}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
+      <ScreenHeader title="" onBack={goBack} />
+
+      <Text variant="display" accessibilityRole="header">
+        {otpSent ? 'Enter the code' : 'Sign in'}
+      </Text>
+      <Text tone="muted" style={{ marginTop: SPACE.sm, marginBottom: SPACE.xxl }}>
+        {otpSent
+          ? `We sent a ${otpLength}-digit code to +91 ${cleanPhone}.`
+          : 'Your phone number is your account. We send a one-time code to check it is you.'}
+      </Text>
+
+      {statusHint && !otpSent ? (
+        <Card tone="green" style={{ marginBottom: SPACE.lg }}>
+          <Text variant="label" tone="green">
+            {statusHint}
+          </Text>
+        </Card>
+      ) : null}
+
+      {!otpSent ? (
+        <View style={{ gap: SPACE.lg }}>
+          <Field label="Your name" value={name} onChangeText={setName} placeholder="Aarav Sharma" autoComplete="name" textContentType="name" />
+          <Field
+            label="Mobile number"
+            prefix="+91"
+            value={phone}
+            onChangeText={(t) => setPhone(t.replace(/\D/g, '').slice(0, 10))}
+            placeholder="98765 43210"
+            keyboardType="phone-pad"
+            maxLength={10}
+            autoComplete="tel-national"
+            textContentType="telephoneNumber"
+            onSubmitEditing={handleRequestOtp}
+          />
+
+          <Pressable
+            onPress={() => {
+              setLegalAccepted(!legalAccepted);
+              setErrorMsg(null);
+            }}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: legalAccepted }}
+            style={{ flexDirection: 'row', gap: SPACE.md, alignItems: 'flex-start', paddingVertical: SPACE.xs }}
+          >
+            <View
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 7,
+                borderWidth: 2,
+                borderColor: legalAccepted ? c.green : c.border,
+                backgroundColor: legalAccepted ? c.green : 'transparent',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginTop: 1,
+              }}
+            >
+              {legalAccepted ? <Check size={15} color={c.onGreen} strokeWidth={3} /> : null}
+            </View>
+            <Text variant="caption" tone="muted" style={{ flex: 1, lineHeight: 19 }}>
+              I agree to the{' '}
+              <Text variant="caption" tone="green" onPress={() => router.push('/legal?tab=terms')}>
+                Terms
+              </Text>
+              ,{' '}
+              <Text variant="caption" tone="green" onPress={() => router.push('/legal?tab=privacy')}>
+                Privacy Policy
+              </Text>{' '}
+              and{' '}
+              <Text variant="caption" tone="green" onPress={() => router.push('/legal?tab=refunds')}>
+                Refund Policy
+              </Text>
+              , including bag checks at the exit.
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <View style={{ gap: SPACE.md }}>
+          {pilotOtpHint ? (
+            <Card tone="amber">
+              <Text variant="label" tone="amber">
+                Test mode: SMS is not set up yet. Your code is {pilotOtpHint}
+              </Text>
+            </Card>
+          ) : null}
+          <Field
+            big
+            value={otpInput}
+            onChangeText={(t) => setOtpInput(t.replace(/\D/g, '').slice(0, otpLength))}
+            placeholder={'•'.repeat(otpLength)}
+            keyboardType="number-pad"
+            maxLength={otpLength}
+            autoFocus
+            autoComplete="one-time-code"
+            textContentType="oneTimeCode"
+            onSubmitEditing={handleVerifyOtp}
+            accessibilityLabel={`${otpLength}-digit code`}
+            style={{ textAlign: 'center' }}
+          />
+          {statusHint ? (
+            <Text variant="caption" tone="green" style={{ textAlign: 'center' }}>
+              {statusHint}
+            </Text>
+          ) : null}
+        </View>
+      )}
+
+      {errorMsg ? (
+        <Card tone="danger" style={{ marginTop: SPACE.lg }}>
+          <Text variant="label" tone="danger">
+            {errorMsg}
+          </Text>
+        </Card>
+      ) : null}
+
+      <Button
+        label={!otpSent ? (isSubmitting ? 'Sending code…' : 'Send code') : isSubmitting ? 'Checking…' : 'Continue'}
+        loading={isSubmitting}
+        style={{ marginTop: SPACE.xxl }}
+        disabled={!otpSent ? !name.trim() || cleanPhone.length !== 10 : otpInput.length !== otpLength}
+        onPress={otpSent ? handleVerifyOtp : handleRequestOtp}
+      />
+
+      {otpSent ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: SPACE.xs, marginTop: SPACE.md }}>
+          {usingMsg91Sms ? (
+            resendCooldownSec > 0 ? (
+              <Text variant="label" tone="muted" style={{ paddingVertical: SPACE.md }}>
+                Resend in {resendCooldownSec}s
+              </Text>
+            ) : retryCountUsed < maxRetries ? (
+              <>
+                <Button label="Send SMS again" kind="ghost" size="sm" disabled={isSubmitting} onPress={() => handleRetryMsg91Otp('11')} />
+                <Button label="Send on WhatsApp" kind="ghost" size="sm" disabled={isSubmitting} onPress={() => handleRetryMsg91Otp('12')} />
+              </>
+            ) : (
+              <Text variant="label" tone="muted" style={{ paddingVertical: SPACE.md }}>
+                No more resends. Try again later.
+              </Text>
+            )
+          ) : (
+            <Button label="Send code again" kind="ghost" size="sm" disabled={isSubmitting} onPress={handleRequestOtp} />
+          )}
+          <Button label="Change number" kind="ghost" size="sm" onPress={resetOtpStep} />
+        </View>
+      ) : null}
+
+      <View nativeID={RECAPTCHA_CONTAINER_ID} />
+
+      {Platform.OS === 'web' && !otpSent ? (
+        <Pressable
+          onPress={() => {
+            if (typeof window !== 'undefined') window.location.assign('/staff');
+          }}
+          accessibilityRole="link"
+          style={{ marginTop: SPACE.xxxl, alignItems: 'center', paddingVertical: SPACE.md }}
+        >
+          <Text variant="caption" tone="muted">
+            Store staff?{' '}
+            <Text variant="caption" tone="green">
+              Open ExpressCart Staff
+            </Text>
+          </Text>
+        </Pressable>
+      ) : null}
+    </ScrollView>
   );
 }
-
-const createStyles = (COLORS: ThemeColors) => StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-  scrollContent: {
-    paddingHorizontal: SPACING.page,
-    paddingTop: SPACING.page,
-    paddingBottom: SPACING.xl,
-  },
-  introBlock: {
-    marginBottom: SPACING.section,
-  },
-  pageTitle: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.titleSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.textPrimary,
-    letterSpacing: -0.3,
-    marginBottom: SPACING.xs,
-  },
-  pageBody: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-    lineHeight: 22,
-  },
-  formSection: {
-    gap: SPACING.page,
-  },
-  fieldGroup: {
-    gap: SPACING.xs,
-  },
-  fieldLabel: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-  },
-  pilotBanner: {
-    backgroundColor: COLORS.tagBg,
-    borderRadius: RADIUS.card,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-  },
-  pilotBannerText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.tagText,
-  },
-  textInput: {
-    height: 48,
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    paddingHorizontal: SPACING.page,
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textPrimary,
-  },
-  otpTextInput: {
-    height: 54,
-    fontSize: 22,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    letterSpacing: 12,
-    textAlign: 'center',
-  },
-  statusHintText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.accent,
-    marginTop: 2,
-  },
-  phoneInputRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-  },
-  countryPrefix: {
-    height: 48,
-    paddingHorizontal: SPACING.page,
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  countryPrefixText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.textPrimary,
-  },
-  errorText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.danger,
-  },
-  primaryButton: {
-    height: TOUCH_TARGET.primaryButtonHeight,
-    backgroundColor: COLORS.accent,
-    borderRadius: RADIUS.button,
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '100%',
-  },
-  primaryButtonLabel: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.white,
-  },
-  otpActionsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING.md,
-  },
-  resendGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.page,
-  },
-  otpActionLink: {
-    minHeight: TOUCH_TARGET.min,
-    justifyContent: 'center',
-  },
-  cooldownText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-  },
-  switchRoleLink: {
-    minHeight: TOUCH_TARGET.min,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: SPACING.md,
-  },
-  switchRoleText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.accent,
-  },
-  profileHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.page,
-    marginBottom: SPACING.section,
-  },
-  avatarLarge: {
-    width: 52,
-    height: 52,
-    borderRadius: RADIUS.full,
-    backgroundColor: COLORS.discountBg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarInitialText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.titleSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.accent,
-  },
-  profileName: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.titleSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.textPrimary,
-  },
-  profileMeta: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-  },
-  plainListSection: {
-    marginTop: SPACING.section,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: COLORS.divider,
-  },
-  plainListRow: {
-    minHeight: 56,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: SPACING.md,
-  },
-  plainListDivider: {
-    borderTopWidth: 1,
-    borderTopColor: COLORS.divider,
-  },
-  plainListLabel: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textPrimary,
-  },
-  signOutRow: {
-    minHeight: TOUCH_TARGET.min,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.sm,
-    marginTop: SPACING.section,
-  },
-  signOutText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.danger,
-  },
-  consentRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: SPACING.sm,
-    paddingTop: SPACING.xs,
-  },
-  consentCheckbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: COLORS.textSecondary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  consentCheckboxChecked: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
-  },
-  consentTextWrap: {
-    flex: 1,
-  },
-  consentText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-    lineHeight: 18,
-  },
-  consentLink: {
-    color: COLORS.accent,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-  },
-  deleteConfirmCard: {
-    marginTop: SPACING.page,
-    backgroundColor: COLORS.dangerBg,
-    borderRadius: RADIUS.card,
-    padding: SPACING.page,
-    gap: SPACING.sm,
-  },
-  deleteConfirmTitle: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.bodySize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.danger,
-  },
-  deleteConfirmBody: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightRegular,
-    color: COLORS.textSecondary,
-    lineHeight: 18,
-  },
-  deleteActionsRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-    marginTop: SPACING.xs,
-  },
-  deleteCancelBtn: {
-    flex: 1,
-    minHeight: 42,
-    borderRadius: RADIUS.card,
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.divider,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deleteCancelText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.textPrimary,
-  },
-  deleteConfirmBtn: {
-    flex: 1,
-    minHeight: 42,
-    borderRadius: RADIUS.card,
-    backgroundColor: COLORS.danger,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deleteConfirmBtnText: {
-    fontFamily: FONTS.sans,
-    fontSize: TYPOGRAPHY.captionSize,
-    fontWeight: TYPOGRAPHY.weightSemibold,
-    color: COLORS.white,
-  },
-});
