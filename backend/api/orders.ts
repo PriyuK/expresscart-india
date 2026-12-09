@@ -17,7 +17,7 @@ import {
 } from '../db/database';
 import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
 import { issueRazorpayRefund, mapRazorpayApiError } from '../lib/razorpay';
-import { newOrderId, priceCart } from '../lib/pricing';
+import { branchIdForStore, lookupStoreProduct, newOrderId, priceCart } from '../lib/pricing';
 import { authorizeManagerAction } from '../lib/staffAuth';
 import { clientIp } from '../lib/rateLimit';
 
@@ -171,7 +171,9 @@ export default async function handler(req: any, res: any) {
     } = body;
 
     const cleanPhone = session.phone;
-    const priced = await priceCart(cart1Items, cart2Items);
+    const priced = await priceCart(cart1Items, cart2Items, {
+      store: String(storeName || '').trim() || 'Reliance/DMart Express Pilot - Store #01',
+    });
     if (!priced.ok) {
       return res.status(priced.status).json({ ok: false, error: priced.error });
     }
@@ -506,7 +508,10 @@ export default async function handler(req: any, res: any) {
     if (!staffSession) return;
     const { orderId, scannedBarcode } = body;
     const pass = await dbGetOrder(String(orderId || '').trim());
-    const catItem = await dbGetProductByBarcode(String(scannedBarcode || '').trim());
+    const catItem = await lookupStoreProduct(
+      String(scannedBarcode || '').trim(),
+      await branchIdForStore(pass?.storeName)
+    );
 
     if (!pass || !catItem) {
       return res

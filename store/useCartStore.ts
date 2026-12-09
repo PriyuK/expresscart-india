@@ -1034,7 +1034,8 @@ export const useCartStore = create<CartState>()(
           error?: string;
         }>('/api/catalog', {
           method: 'GET',
-          query: { barcode: cleanCode },
+          // The store decides the price: send it so the server uses that store's list
+          query: state.activeStore ? { barcode: cleanCode, store: state.activeStore } : { barcode: cleanCode },
           isOfflineDeadZone: state.isOfflineDeadZone,
         });
 

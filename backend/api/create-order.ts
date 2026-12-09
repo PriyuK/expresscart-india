@@ -98,7 +98,9 @@ export default async function handler(req: any, res: any) {
   }
 
   // Prices, weights, counts and offers all come from the catalogue, not the phone
-  const priced = await priceCart(cart1Items, cart2Items);
+  const priced = await priceCart(cart1Items, cart2Items, {
+    store: storeName || 'Reliance/DMart Express Pilot - Store #01',
+  });
   if (!priced.ok) {
     return res.status(priced.status).json({ ok: false, error: priced.error });
   }

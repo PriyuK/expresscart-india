@@ -143,6 +143,8 @@ describe('legacy backfill', () => {
     );
     expect(dmartOffers).toEqual([
       { code: 'LEGACY-BOGO', type: 'BUY_X_GET_Y', rule: { buyQty: 1, getQty: 1, getPercentOff: 100 } },
+      // From migration 006 every chain has all three legacy offers ready to link
+      { code: 'LEGACY-BUY_2_EXTRA_10_OFF', type: 'BUY_N_PERCENT_OFF', rule: { minQty: 2, percentOff: 10 } },
       { code: 'LEGACY-BUY_3_GET_15_OFF', type: 'BUY_N_PERCENT_OFF', rule: { minQty: 3, percentOff: 15 } },
     ]);
     // 2 products with offers × 3 branches

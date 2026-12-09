@@ -6,7 +6,9 @@
 import * as crypto from 'crypto';
 import {
   computeBackendPromoDiscount,
+  dbGetBranchProduct,
   dbGetProductByBarcode,
+  dbResolveBranch,
   SEED_PRODUCTS_BY_BARCODE,
 } from '../db/database';
 
@@ -55,11 +57,29 @@ export interface PricedCart {
 
 export type PriceCartResult = { ok: true; cart: PricedCart } | { ok: false; status: number; error: string };
 
-async function lookup(barcode: string) {
+/**
+ * The product as the given store sells it: the store's own list first (null
+ * when the store has switched it off), else the shared list.
+ */
+export async function lookupStoreProduct(barcode: string, branchId?: string | null) {
+  if (branchId) {
+    const own = await dbGetBranchProduct(branchId, barcode);
+    if (own !== undefined) return own;
+  }
   return (await dbGetProductByBarcode(barcode)) || SEED_PRODUCTS_BY_BARCODE[barcode] || null;
 }
 
-export async function priceCart(rawCart1: unknown, rawCart2: unknown): Promise<PriceCartResult> {
+/** The branch ID for a store name / ID, or null (shared list) when unknown. */
+export async function branchIdForStore(store: string | null | undefined): Promise<string | null> {
+  const branch = await dbResolveBranch(store);
+  return branch ? branch.id : null;
+}
+
+export async function priceCart(
+  rawCart1: unknown,
+  rawCart2: unknown,
+  options: { store?: string | null } = {}
+): Promise<PriceCartResult> {
   if (!Array.isArray(rawCart1) || !Array.isArray(rawCart2 ?? [])) {
     return { ok: false, status: 400, error: 'cart1Items and cart2Items must be arrays' };
   }
@@ -73,6 +93,7 @@ export async function priceCart(rawCart1: unknown, rawCart2: unknown): Promise<P
 
   const bySlot: Record<1 | 2, Map<string, PricedLine>> = { 1: new Map(), 2: new Map() };
   const cache = new Map<string, any>();
+  const branchId = await branchIdForStore(options.store);
 
   for (const [slot, items] of slots) {
     for (const raw of items) {
@@ -82,7 +103,7 @@ export async function priceCart(rawCart1: unknown, rawCart2: unknown): Promise<P
       if (qty > MAX_LINE_QUANTITY) {
         return { ok: false, status: 400, error: `Quantity for ${barcode} is above ${MAX_LINE_QUANTITY}.` };
       }
-      if (!cache.has(barcode)) cache.set(barcode, await lookup(barcode));
+      if (!cache.has(barcode)) cache.set(barcode, await lookupStoreProduct(barcode, branchId));
       const product = cache.get(barcode);
       if (!product) {
         return {

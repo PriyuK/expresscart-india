@@ -82,6 +82,7 @@ const calls: Array<[string, () => Promise<unknown>]> = [
   ['dbWriteAudit', () => db.dbWriteAudit({ actorType: 'STAFF', action: 'TEST', entity: 'test' })],
   ['dbListAuditLog', () => db.dbListAuditLog()],
   ['dbGetBranchConfigSource', () => db.dbGetBranchConfigSource('S1')],
+  ['dbResolveBranch', () => db.dbResolveBranch('S1')],
 ];
 
 describe('database functions with Postgres configured', () => {
