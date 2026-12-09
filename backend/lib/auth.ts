@@ -2,6 +2,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isDeployedEnv, resolveHmacSecret } from './runtimeConfig';
+import type { StaffRole } from '../db/database';
 
 export interface SessionPayload {
   role: 'SHOPPER' | 'STORE_STAFF';
@@ -10,6 +11,11 @@ export interface SessionPayload {
   employeeId?: string;
   assignedStore?: string;
   isManager?: boolean;
+  /** Staff only, from Phase 2c. Older tokens lack these; see staffRoleOf(). */
+  staffId?: string;
+  staffRole?: StaffRole;
+  orgId?: string;
+  branchId?: string | null;
   iat: number;
   exp: number;
 }
@@ -194,6 +200,34 @@ export function requireStaffSession(req: any, res: any): SessionPayload | null {
   }
   return session;
 }
+
+/** The staff role of a session; tokens issued before Phase 2c only had isManager. */
+export function staffRoleOf(session: SessionPayload): StaffRole {
+  if (session.staffRole) return session.staffRole;
+  return session.isManager ? 'BRANCH_MANAGER' : 'GUARD';
+}
+
+/**
+ * A staff session whose role is one of `roles`. Responds 401/403 and returns
+ * null otherwise. ORG_ADMIN passes every check.
+ */
+export function requireRole(
+  req: any,
+  res: any,
+  roles: StaffRole[],
+  message = 'Your role cannot do this.'
+): SessionPayload | null {
+  const session = requireStaffSession(req, res);
+  if (!session) return null;
+  const role = staffRoleOf(session);
+  if (role !== 'ORG_ADMIN' && !roles.includes(role)) {
+    res.status(403).json({ ok: false, code: 'ROLE_REQUIRED', error: message });
+    return null;
+  }
+  return session;
+}
+
+export const MANAGER_ROLES: StaffRole[] = ['ORG_ADMIN', 'BRANCH_MANAGER'];
 
 export type SmsDeliveryResult = {
   delivered: boolean;

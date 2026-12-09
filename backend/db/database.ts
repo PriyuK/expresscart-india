@@ -25,15 +25,30 @@ export interface BackendOtpChallenge {
   lastSentAt: string;
 }
 
+export type StaffRole = 'ORG_ADMIN' | 'BRANCH_MANAGER' | 'GUARD' | 'FLOOR_STAFF' | 'CASHIER';
+export const STAFF_ROLES: StaffRole[] = ['ORG_ADMIN', 'BRANCH_MANAGER', 'GUARD', 'FLOOR_STAFF', 'CASHIER'];
+
+export function isManagerRole(role: StaffRole | undefined | null): boolean {
+  return role === 'ORG_ADMIN' || role === 'BRANCH_MANAGER';
+}
+
 export interface BackendStaffAccount {
   employeeId: string;
   phone: string;
   name: string;
+  /** Branch name (legacy store name). */
   assignedStore: string;
   pinHash: string;
   pinSalt: string;
   isActive: boolean;
+  /** Derived from role: ORG_ADMIN or BRANCH_MANAGER. */
   isManager: boolean;
+  role?: StaffRole;
+  /** Set when the multi-store tables are available. */
+  id?: string;
+  orgId?: string;
+  orgSlug?: string;
+  branchId?: string | null;
 }
 
 export interface BackendUserProfile {
@@ -163,7 +178,8 @@ function readEnvLocalValue(keys: string[]): string | null {
   return null;
 }
 
-function getDatabaseUrl(): string | null {
+/** The database the backend will use: DATABASE_URL / POSTGRES_URL, else .env.local. */
+export function getDatabaseUrl(): string | null {
   return (
     process.env.DATABASE_URL ||
     process.env.POSTGRES_URL ||
@@ -436,6 +452,7 @@ interface LocalFallbackDb {
   ordersById: Record<string, BackendExitPass>;
   otpChallengesByPhone?: Record<string, BackendOtpChallenge>;
   staffByEmpId?: Record<string, BackendStaffAccount>;
+  auditLog?: AuditEntry[];
 }
 
 function buildDefaultStaffByEmpId(): Record<string, BackendStaffAccount> {
@@ -1719,6 +1736,67 @@ export async function dbDeleteOtpChallenge(phone: string): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Staff. From Phase 2c the multi-store `staff` table (migration 002) is the
+// source of truth for branch and role. The legacy `staff_accounts` row is
+// kept in step so an older deploy can still sign staff in after a rollback.
+// ---------------------------------------------------------------------------
+
+let _multistoreReady = false;
+let _multistoreCheckedAt = 0;
+
+/** True once migrations 002+ have been applied (re-checked at most once a minute). */
+async function multistoreTablesReady(): Promise<boolean> {
+  if (_multistoreReady) return true;
+  if (Date.now() - _multistoreCheckedAt < 60_000) return false;
+  _multistoreCheckedAt = Date.now();
+  const sql = getSql();
+  if (!sql) return false;
+  try {
+    const rows = (await sql`
+      SELECT (to_regclass('public.staff') IS NOT NULL
+          AND to_regclass('public.branches') IS NOT NULL
+          AND to_regclass('public.audit_log') IS NOT NULL) AS ok
+    `) as any[];
+    _multistoreReady = Boolean(rows[0]?.ok);
+  } catch {
+    _multistoreReady = false;
+  }
+  return _multistoreReady;
+}
+
+export class StaffWriteError extends Error {
+  constructor(
+    public code: 'BRANCH_NOT_FOUND' | 'PHONE_TAKEN' | 'INVALID_ROLE',
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+function legacyRole(isManager: boolean | undefined): StaffRole {
+  return isManager ? 'BRANCH_MANAGER' : 'GUARD';
+}
+
+function mapStaffRow(r: any): BackendStaffAccount {
+  const role = (STAFF_ROLES.includes(r.role) ? r.role : 'GUARD') as StaffRole;
+  return {
+    id: r.id,
+    orgId: r.org_id,
+    orgSlug: r.org_slug,
+    branchId: r.branch_id ?? null,
+    role,
+    employeeId: r.employee_id,
+    phone: r.phone,
+    name: r.name,
+    assignedStore: r.branch_name || '',
+    pinHash: r.pin_hash,
+    pinSalt: r.pin_salt,
+    isActive: Boolean(r.is_active),
+    isManager: isManagerRole(role),
+  };
+}
+
 export async function dbGetStaffByEmployeeId(
   employeeId: string
 ): Promise<BackendStaffAccount | null> {
@@ -1728,6 +1806,19 @@ export async function dbGetStaffByEmployeeId(
   const pgReady = await ensurePostgresSchemaAndSeed();
   if (pgReady) {
     const sql = getSql()!;
+    if (await multistoreTablesReady()) {
+      const rows = (await sql`
+        SELECT s.*, b.name AS branch_name, o.slug AS org_slug
+        FROM staff s
+        JOIN organizations o ON o.id = s.org_id
+        LEFT JOIN branches b ON b.id = s.branch_id
+        WHERE upper(s.employee_id) = ${cleanEmp}
+        ORDER BY s.is_active DESC, s.updated_at DESC
+        LIMIT 1
+      `) as any[];
+      if (rows.length > 0) return mapStaffRow(rows[0]);
+    }
+    // Not in the staff table yet (e.g. created by an older deploy): legacy row.
     const rows =
       await sql`SELECT * FROM staff_accounts WHERE UPPER(employee_id) = ${cleanEmp} LIMIT 1`;
     if (rows.length > 0) {
@@ -1741,58 +1832,248 @@ export async function dbGetStaffByEmployeeId(
         pinSalt: r.pin_salt,
         isActive: Boolean(r.is_active),
         isManager: Boolean(r.is_manager),
+        role: legacyRole(Boolean(r.is_manager)),
       };
     }
     return null;
   }
 
   const local = loadLocalDb();
-  return local.staffByEmpId?.[cleanEmp] || null;
+  const found = local.staffByEmpId?.[cleanEmp];
+  if (!found) return null;
+  const role = found.role ?? legacyRole(found.isManager);
+  return { ...found, role, isManager: isManagerRole(role) };
 }
 
+/**
+ * Creates or updates a staff account. The branch comes from `branchId`, or
+ * else from `assignedStore` matched against branch names. Moving someone to
+ * another chain deactivates their row in the old one.
+ */
 export async function dbUpsertStaffAccount(
   staff: BackendStaffAccount
 ): Promise<BackendStaffAccount> {
+  const role: StaffRole = staff.role ?? legacyRole(staff.isManager);
+  if (!STAFF_ROLES.includes(role)) {
+    throw new StaffWriteError('INVALID_ROLE', `Unknown staff role: ${role}`);
+  }
   const normalized: BackendStaffAccount = {
     ...staff,
+    role,
+    isManager: isManagerRole(role),
     employeeId: staff.employeeId.trim().toUpperCase(),
     phone: staff.phone.replace(/\D/g, '').slice(-10),
     name: staff.name.trim(),
-    assignedStore: staff.assignedStore.trim(),
+    assignedStore: String(staff.assignedStore || '').trim(),
   };
 
   const pgReady = await ensurePostgresSchemaAndSeed();
   if (pgReady) {
     const sql = getSql()!;
-    await sql`
-      INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
-      VALUES (
-        ${normalized.employeeId},
-        ${normalized.phone},
-        ${normalized.name},
-        ${normalized.assignedStore},
-        ${normalized.pinHash},
-        ${normalized.pinSalt},
-        ${normalized.isActive},
-        ${normalized.isManager}
-      )
-      ON CONFLICT (employee_id) DO UPDATE SET
-        phone = EXCLUDED.phone,
-        name = EXCLUDED.name,
-        assigned_store = EXCLUDED.assigned_store,
-        pin_hash = EXCLUDED.pin_hash,
-        pin_salt = EXCLUDED.pin_salt,
-        is_active = EXCLUDED.is_active,
-        is_manager = EXCLUDED.is_manager
-    `;
+    const multistore = await multistoreTablesReady();
+    let branch: any = null;
+    if (multistore) {
+      const branchRows = (normalized.branchId
+        ? await sql`
+            SELECT b.id, b.org_id, b.name, o.slug AS org_slug FROM branches b
+            JOIN organizations o ON o.id = b.org_id
+            WHERE b.id::text = ${normalized.branchId}`
+        : await sql`
+            SELECT b.id, b.org_id, b.name, o.slug AS org_slug FROM branches b
+            JOIN organizations o ON o.id = b.org_id
+            WHERE b.is_active AND (lower(trim(b.name)) = lower(${normalized.assignedStore})
+               OR lower(trim(b.short_name)) = lower(${normalized.assignedStore}))
+            ORDER BY b.created_at LIMIT 1`) as any[];
+      branch = branchRows[0];
+      if (!branch) {
+        throw new StaffWriteError(
+          'BRANCH_NOT_FOUND',
+          `No branch matches "${normalized.branchId || normalized.assignedStore}".`
+        );
+      }
+      normalized.orgId = branch.org_id;
+      normalized.orgSlug = branch.org_slug;
+      normalized.branchId = branch.id;
+      normalized.assignedStore = branch.name;
+    }
+
+    const phoneTaken = (err: any) =>
+      err?.code === '23505' && /phone/i.test(String(err?.constraint || err?.detail || err?.message));
+    try {
+      // Legacy row first: its phone number is unique across all chains, so a
+      // clash fails here before the staff table is touched.
+      await sql`
+        INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
+        VALUES (
+          ${normalized.employeeId},
+          ${normalized.phone},
+          ${normalized.name},
+          ${normalized.assignedStore},
+          ${normalized.pinHash},
+          ${normalized.pinSalt},
+          ${normalized.isActive},
+          ${normalized.isManager}
+        )
+        ON CONFLICT (employee_id) DO UPDATE SET
+          phone = EXCLUDED.phone,
+          name = EXCLUDED.name,
+          assigned_store = EXCLUDED.assigned_store,
+          pin_hash = EXCLUDED.pin_hash,
+          pin_salt = EXCLUDED.pin_salt,
+          is_active = EXCLUDED.is_active,
+          is_manager = EXCLUDED.is_manager
+      `;
+      if (branch) {
+        await sql`
+          UPDATE staff SET is_active = FALSE, updated_at = NOW()
+          WHERE upper(employee_id) = ${normalized.employeeId} AND org_id <> ${branch.org_id}`;
+        const staffRows = (await sql`
+          INSERT INTO staff (org_id, branch_id, employee_id, name, phone, role, pin_hash, pin_salt, is_active)
+          VALUES (${branch.org_id}, ${branch.id}, ${normalized.employeeId}, ${normalized.name},
+                  ${normalized.phone}, ${role}, ${normalized.pinHash}, ${normalized.pinSalt},
+                  ${normalized.isActive})
+          ON CONFLICT (org_id, employee_id) DO UPDATE SET
+            branch_id = EXCLUDED.branch_id,
+            name = EXCLUDED.name,
+            phone = EXCLUDED.phone,
+            role = EXCLUDED.role,
+            pin_hash = EXCLUDED.pin_hash,
+            pin_salt = EXCLUDED.pin_salt,
+            is_active = EXCLUDED.is_active,
+            updated_at = NOW()
+          RETURNING id`) as any[];
+        normalized.id = staffRows[0]?.id;
+      }
+    } catch (err: any) {
+      if (phoneTaken(err)) {
+        throw new StaffWriteError('PHONE_TAKEN', 'Another staff account already uses that phone number.');
+      }
+      throw err;
+    }
+    return normalized;
   }
 
-  if (pgReady) return normalized;
   const local = loadLocalDb();
   if (!local.staffByEmpId) local.staffByEmpId = buildDefaultStaffByEmpId();
   local.staffByEmpId[normalized.employeeId] = normalized;
   saveLocalDb(local);
   return normalized;
+}
+
+/** Best effort: records the time of a successful staff sign-in. */
+export async function dbRecordStaffLogin(staffId: string | undefined): Promise<void> {
+  if (!staffId) return;
+  const pgReady = await ensurePostgresSchemaAndSeed().catch(() => false);
+  if (!pgReady || !(await multistoreTablesReady())) return;
+  await getSql()!`UPDATE staff SET last_login_at = NOW() WHERE id::text = ${staffId}`.catch(() => {});
+}
+
+export interface BranchSummary {
+  id: string;
+  name: string;
+  shortName: string | null;
+  orgName: string;
+  isActive: boolean;
+}
+
+/** All branches, for the staff admin CLI. Empty without the multi-store tables. */
+export async function dbListBranches(): Promise<BranchSummary[]> {
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (!pgReady || !(await multistoreTablesReady())) return [];
+  const rows = (await getSql()!`
+    SELECT b.id, b.name, b.short_name, b.is_active, o.name AS org_name
+    FROM branches b JOIN organizations o ON o.id = b.org_id
+    ORDER BY o.name, b.name`) as any[];
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    shortName: r.short_name,
+    orgName: r.org_name,
+    isActive: Boolean(r.is_active),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Audit log
+// ---------------------------------------------------------------------------
+
+export interface AuditEntry {
+  orgId?: string | null;
+  branchId?: string | null;
+  actorType: 'STAFF' | 'SHOPPER' | 'SYSTEM' | 'PLATFORM';
+  actorId?: string | null;
+  action: string;
+  entity: string;
+  entityId?: string | null;
+  before?: unknown;
+  after?: unknown;
+  ip?: string | null;
+  createdAt?: string;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const asUuid = (v: unknown) => (typeof v === 'string' && UUID_RE.test(v) ? v : null);
+const asJson = (v: unknown) => (v === undefined ? null : JSON.stringify(v));
+
+/**
+ * Records a sensitive action. Never throws: a failed audit write is logged
+ * and must not fail the action itself.
+ */
+export async function dbWriteAudit(entry: AuditEntry): Promise<void> {
+  try {
+    const pgReady = await ensurePostgresSchemaAndSeed();
+    if (pgReady) {
+      if (!(await multistoreTablesReady())) return;
+      await getSql()!`
+        INSERT INTO audit_log (org_id, branch_id, actor_type, actor_id, action, entity, entity_id, before, after, ip)
+        VALUES (${asUuid(entry.orgId)}, ${asUuid(entry.branchId)}, ${entry.actorType}, ${entry.actorId ?? null},
+                ${entry.action}, ${entry.entity}, ${entry.entityId ?? null},
+                ${asJson(entry.before)}::jsonb, ${asJson(entry.after)}::jsonb, ${entry.ip ?? null})`;
+      return;
+    }
+    const local = loadLocalDb();
+    local.auditLog = [...(local.auditLog || []), { ...entry, createdAt: new Date().toISOString() }].slice(-1000);
+    saveLocalDb(local);
+  } catch (err: any) {
+    console.error('[audit] write failed:', entry.action, err?.message || err);
+  }
+}
+
+/** Most recent audit entries first. */
+export async function dbListAuditLog(filter: { branchId?: string; limit?: number } = {}): Promise<AuditEntry[]> {
+  const limit = Math.min(Math.max(Number(filter.limit) || 50, 1), 500);
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (pgReady) {
+    if (!(await multistoreTablesReady())) return [];
+    const rows = (await getSql()!`
+      SELECT * FROM audit_log
+      WHERE (${filter.branchId ?? null}::uuid IS NULL OR branch_id = ${filter.branchId ?? null}::uuid)
+      ORDER BY created_at DESC LIMIT ${limit}`) as any[];
+    return rows.map((r) => ({
+      orgId: r.org_id,
+      branchId: r.branch_id,
+      actorType: r.actor_type,
+      actorId: r.actor_id,
+      action: r.action,
+      entity: r.entity,
+      entityId: r.entity_id,
+      before: r.before,
+      after: r.after,
+      ip: r.ip,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+  const local = loadLocalDb();
+  return [...(local.auditLog || [])]
+    .filter((e) => !filter.branchId || e.branchId === filter.branchId)
+    .reverse()
+    .slice(0, limit);
+}
+
+/** Test helper: forget the cached "multi-store tables exist" check. */
+export function _resetMultistoreCheck(): void {
+  _multistoreReady = false;
+  _multistoreCheckedAt = 0;
 }
 
 export function signExitPassPayload(params: {

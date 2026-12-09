@@ -3,8 +3,8 @@
  * refunds, large trust changes). A signed-in manager is approved directly; any
  * other staff member must enter a manager's employee ID and PIN on their device.
  */
-import { dbGetStaffByEmployeeId } from '../db/database';
-import { SessionPayload, verifySecret } from './auth';
+import { BackendStaffAccount, dbGetStaffByEmployeeId } from '../db/database';
+import { MANAGER_ROLES, SessionPayload, staffRoleOf, verifySecret } from './auth';
 import { clientIp, enforceRateLimits, rule } from './rateLimit';
 
 export interface ManagerApproval {
@@ -19,7 +19,7 @@ export async function authorizeManagerAction(
   body: Record<string, any>,
   actionLabel: string
 ): Promise<ManagerApproval | null> {
-  if (staffSession.isManager && staffSession.employeeId) {
+  if (MANAGER_ROLES.includes(staffRoleOf(staffSession)) && staffSession.employeeId) {
     return { approvedBy: staffSession.employeeId, viaPin: false };
   }
 
@@ -46,6 +46,7 @@ export async function authorizeManagerAction(
     !manager ||
     !manager.isActive ||
     !manager.isManager ||
+    !managesSameBranch(manager, staffSession) ||
     !/^\d{4,6}$/.test(managerPin) ||
     !verifySecret(managerPin, manager.pinHash, manager.pinSalt)
   ) {
@@ -57,4 +58,20 @@ export async function authorizeManagerAction(
     return null;
   }
   return { approvedBy: manager.employeeId, viaPin: true };
+}
+
+/**
+ * A manager can only approve for staff of their own branch; an org admin for
+ * any branch of their chain. Older sessions without branch IDs compare the
+ * store name.
+ */
+function managesSameBranch(manager: BackendStaffAccount, staffSession: SessionPayload): boolean {
+  if (manager.role === 'ORG_ADMIN') {
+    return !manager.orgId || !staffSession.orgId || manager.orgId === staffSession.orgId;
+  }
+  if (manager.branchId && staffSession.branchId) return manager.branchId === staffSession.branchId;
+  return (
+    String(manager.assignedStore || '').trim().toLowerCase() ===
+    String(staffSession.assignedStore || '').trim().toLowerCase()
+  );
 }

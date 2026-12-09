@@ -8,61 +8,17 @@
  *     --phone 9876543210 --store "Pilot Store #01" [--deactivate-demo]
  */
 import * as crypto from 'crypto';
-import { neon } from '@neondatabase/serverless';
 import { hashSecret } from '../lib/auth';
-import { dbGetStaffByEmployeeId, dbUpsertStaffAccount } from '../db/database';
+import {
+  dbGetStaffByEmployeeId,
+  dbListBranches,
+  dbUpsertStaffAccount,
+  dbWriteAudit,
+  StaffWriteError,
+} from '../db/database';
+import { connectOrWarn, fail, readArgs } from './cliUtils';
 
 const DEMO_EMPLOYEE_IDS = ['EMP-101', 'EMP-102'];
-
-function readArgs(argv: string[]): Record<string, string | boolean> {
-  const out: Record<string, string | boolean> = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (!arg.startsWith('--')) continue;
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (next === undefined || next.startsWith('--')) {
-      out[key] = true;
-    } else {
-      out[key] = next;
-      i += 1;
-    }
-  }
-  return out;
-}
-
-function fail(message: string): never {
-  console.error(`\n✗ ${message}\n`);
-  process.exit(1);
-}
-
-/** Connects once before doing anything, and explains failures without printing the password. */
-async function checkDatabase(url: string) {
-  let host = '(unreadable)';
-  try {
-    const parsed = new URL(url);
-    if (!/^postgres(ql)?:$/.test(parsed.protocol)) {
-      fail(
-        `DATABASE_URL must start with postgresql:// (it starts with "${url.slice(0, 12)}..."). ` +
-          'Copy the full connection string from Vercel or Neon.'
-      );
-    }
-    host = parsed.host;
-  } catch {
-    fail(
-      `DATABASE_URL is not a valid connection string (it starts with "${url.slice(0, 12)}..."). ` +
-        'Copy the full postgresql://... value from Vercel or Neon.'
-    );
-  }
-  console.log(`Connecting to ${host} ...`);
-  try {
-    const sql = neon(url);
-    await sql`SELECT 1`;
-    console.log('✓ Database reachable');
-  } catch (err: any) {
-    fail(`Could not connect to ${host}: ${err?.message || String(err)}`);
-  }
-}
 
 async function main() {
   const args = readArgs(process.argv.slice(2));
@@ -79,24 +35,42 @@ async function main() {
   if (DEMO_EMPLOYEE_IDS.includes(employeeId)) {
     fail(`${employeeId} is a retired demo ID. Choose a new employee ID.`);
   }
-  const dbUrl = (process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim();
-  if (!dbUrl) {
-    console.warn('! DATABASE_URL is not set: writing to the local development database only.');
-  } else {
-    await checkDatabase(dbUrl);
-  }
+  await connectOrWarn();
 
   const pin = crypto.randomInt(100000, 1000000).toString();
   const { hash, salt } = hashSecret(pin);
-  await dbUpsertStaffAccount({
-    employeeId,
-    phone,
-    name,
-    assignedStore: store,
-    pinHash: hash,
-    pinSalt: salt,
-    isActive: true,
-    isManager: true,
+  let saved;
+  try {
+    saved = await dbUpsertStaffAccount({
+      employeeId,
+      phone,
+      name,
+      assignedStore: store,
+      pinHash: hash,
+      pinSalt: salt,
+      isActive: true,
+      isManager: true,
+      role: 'BRANCH_MANAGER',
+    });
+  } catch (err) {
+    if (err instanceof StaffWriteError && err.code === 'BRANCH_NOT_FOUND') {
+      const branches = await dbListBranches();
+      fail(
+        `No store is called "${store}". Use one of these exact names with --store:\n` +
+          branches.filter((b) => b.isActive).map((b) => `    ${b.name}  (${b.orgName})`).join('\n')
+      );
+    }
+    throw err;
+  }
+  await dbWriteAudit({
+    orgId: saved.orgId,
+    branchId: saved.branchId,
+    actorType: 'PLATFORM',
+    actorId: 'bootstrap-script',
+    action: 'STAFF_BOOTSTRAP_MANAGER',
+    entity: 'staff',
+    entityId: employeeId,
+    after: { role: 'BRANCH_MANAGER', branch: saved.assignedStore, pinReset: true },
   });
 
   if (args['deactivate-demo']) {
@@ -110,13 +84,12 @@ async function main() {
         pinHash: rotated.hash,
         pinSalt: rotated.salt,
         isActive: false,
-        isManager: false,
       });
       console.log(`✓ Deactivated demo account ${demoId}`);
     }
   }
 
-  console.log(`\n✓ Manager ${employeeId} (${name}) is ready for "${store}".`);
+  console.log(`\n✓ Manager ${employeeId} (${name}) is ready for "${saved.assignedStore}".`);
   console.log(`  One-time PIN: ${pin}`);
   console.log('  Share it privately. It is not stored anywhere in plain text.\n');
 }

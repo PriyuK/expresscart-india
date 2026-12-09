@@ -64,7 +64,8 @@
     "test": "vitest run",
     "bootstrap:manager": "tsx backend/scripts/bootstrapManager.ts",
     "db:migrate": "tsx backend/scripts/migrate.ts",
-    "db:backfill": "tsx backend/scripts/migrate.ts --backfill"
+    "db:backfill": "tsx backend/scripts/migrate.ts --backfill",
+    "staff": "tsx backend/scripts/staffAdmin.ts"
   },
   "private": true
 }

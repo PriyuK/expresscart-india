@@ -9,6 +9,7 @@ import {
   dbGetCatalogAndStores,
   dbGetUser,
   dbUpsertUser,
+  dbWriteAudit,
   signExitPassPayload,
   verifyExitPassSignature,
   BackendExitPass,
@@ -18,6 +19,7 @@ import { getSessionFromRequest, requireStaffSession } from '../lib/auth';
 import { issueRazorpayRefund, mapRazorpayApiError } from '../lib/razorpay';
 import { newOrderId, priceCart } from '../lib/pricing';
 import { authorizeManagerAction } from '../lib/staffAuth';
+import { clientIp } from '../lib/rateLimit';
 
 export const EXIT_PASS_EXPIRY_MINUTES = 45;
 
@@ -352,9 +354,21 @@ export default async function handler(req: any, res: any) {
     if (validity.isExpired && overrideExpired) {
       const approval = await authorizeManagerAction(req, res, staffSession, body, 'Approving an expired pass');
       if (!approval) return;
-      console.info(
-        `[ExpressCart] Expired pass ${cleanOrderId} approved by ${staffSession.employeeId} with manager ${approval.approvedBy}`
-      );
+      await dbWriteAudit({
+        orgId: staffSession.orgId,
+        branchId: staffSession.branchId,
+        actorType: 'STAFF',
+        actorId: staffSession.employeeId,
+        action: 'EXIT_PASS_OVERRIDE',
+        entity: 'order',
+        entityId: cleanOrderId,
+        after: {
+          approvedBy: approval.approvedBy,
+          viaManagerPin: approval.viaPin,
+          expiredMinutesAgo: validity.expiredMinutesAgo,
+        },
+        ip: clientIp(req),
+      });
     }
 
     const staffId = staffSession.employeeId;
@@ -407,6 +421,22 @@ export default async function handler(req: any, res: any) {
     if (resolutionType === 'COUNTER_FULL_REBILL_REFUND' && !existing.razorpayRefundId) {
       const approval = await authorizeManagerAction(req, res, staffSession, body, 'A refund');
       if (!approval) return;
+      await dbWriteAudit({
+        orgId: staffSession.orgId,
+        branchId: staffSession.branchId,
+        actorType: 'STAFF',
+        actorId: staffSession.employeeId,
+        action: 'REFUND_APPROVED',
+        entity: 'order',
+        entityId: existing.orderId,
+        after: {
+          approvedBy: approval.approvedBy,
+          viaManagerPin: approval.viaPin,
+          amountRupees: existing.totalPrice,
+          physicalBillRef: String(physicalBillRef || '').trim() || null,
+        },
+        ip: clientIp(req),
+      });
     }
     const cleanBillRef =
       String(physicalBillRef || '').trim() ||

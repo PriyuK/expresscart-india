@@ -77,6 +77,11 @@ const calls: Array<[string, () => Promise<unknown>]> = [
   ['dbDeleteOtpChallenge', () => db.dbDeleteOtpChallenge('9876543210')],
   ['dbGetStaffByEmployeeId', () => db.dbGetStaffByEmployeeId('MGR-001')],
   ['dbUpsertStaffAccount', () => db.dbUpsertStaffAccount({ employeeId: 'MGR-001', phone: '9876543210', name: 'M', assignedStore: 'S', pinHash: 'h', pinSalt: 's', isActive: true, isManager: true })],
+  ['dbRecordStaffLogin', () => db.dbRecordStaffLogin('00000000-0000-0000-0000-000000000000')],
+  ['dbListBranches', () => db.dbListBranches()],
+  ['dbWriteAudit', () => db.dbWriteAudit({ actorType: 'STAFF', action: 'TEST', entity: 'test' })],
+  ['dbListAuditLog', () => db.dbListAuditLog()],
+  ['dbGetBranchConfigSource', () => db.dbGetBranchConfigSource('S1')],
 ];
 
 describe('database functions with Postgres configured', () => {

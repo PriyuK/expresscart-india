@@ -8,7 +8,13 @@ import {
   dbDeleteOtpChallenge,
   dbGetStaffByEmployeeId,
   dbUpsertStaffAccount,
+  dbRecordStaffLogin,
+  dbWriteAudit,
+  isManagerRole,
+  StaffWriteError,
+  BackendStaffAccount,
   BackendUserProfile,
+  StaffRole,
 } from '../db/database';
 import {
   generateSixDigitOtp,
@@ -16,7 +22,10 @@ import {
   verifySecret,
   signSessionToken,
   getSessionFromRequest,
-  requireStaffSession,
+  requireRole,
+  staffRoleOf,
+  MANAGER_ROLES,
+  SessionPayload,
   sendSmsOtp,
   readEnvFileVar,
 } from '../lib/auth';
@@ -41,7 +50,8 @@ export default async function handler(req: any, res: any) {
           .status(401)
           .json({ ok: false, error: 'Authentication required. Please sign in.' });
       }
-      const user = await dbGetUser(session.phone);
+      const user =
+        session.role === 'STORE_STAFF' ? staffProfileFromSession(session) : await dbGetUser(session.phone);
       return res.status(200).json({
         ok: true,
         session,
@@ -80,6 +90,7 @@ export default async function handler(req: any, res: any) {
     staffPin,
     assignedStore,
     isManager,
+    staffRole,
     legalAcceptedAt,
     legalPolicyVersion,
   } = body;
@@ -512,47 +523,63 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const profile: BackendUserProfile = {
-      name: staff.name,
-      phone: staff.phone,
+    // Staff are not shoppers: no users row is written, so a staff sign-in can
+    // never overwrite the shopper profile of someone with the same phone.
+    const role: StaffRole = staff.role ?? (staff.isManager ? 'BRANCH_MANAGER' : 'GUARD');
+    const sessionPayload: Omit<SessionPayload, 'iat' | 'exp'> = {
       role: 'STORE_STAFF',
+      phone: staff.phone,
+      name: staff.name,
       employeeId: staff.employeeId,
       assignedStore: staff.assignedStore,
-      isVerified: true,
-      trustScore: 100,
-      walletBalance: 0,
-      verifiedAt: new Date().toISOString(),
+      isManager: isManagerRole(role),
+      staffId: staff.id,
+      staffRole: role,
+      orgId: staff.orgId,
+      branchId: staff.branchId ?? null,
+    };
+    const sessionToken = signSessionToken(sessionPayload);
+    const profile = staffProfileFromSession(sessionPayload, {
       legalAcceptedAt: legalAcceptedAt || new Date().toISOString(),
       legalPolicyVersion: legalPolicyVersion || CURRENT_POLICY_VERSION,
-    };
+    });
 
-    const saved = await dbUpsertUser(profile);
-    const sessionToken = signSessionToken({
-      role: 'STORE_STAFF',
-      phone: saved.phone,
-      name: saved.name,
-      employeeId: staff.employeeId,
-      assignedStore: staff.assignedStore,
-      isManager: staff.isManager,
+    await dbRecordStaffLogin(staff.id);
+    await dbWriteAudit({
+      orgId: staff.orgId,
+      branchId: staff.branchId,
+      actorType: 'STAFF',
+      actorId: staff.employeeId,
+      action: 'STAFF_LOGIN',
+      entity: 'staff',
+      entityId: staff.employeeId,
+      ip,
     });
 
     return res.status(200).json({
       ok: true,
-      userProfile: saved,
+      userProfile: profile,
       sessionToken,
-      isManager: staff.isManager,
+      isManager: isManagerRole(role),
+      staff: {
+        employeeId: staff.employeeId,
+        name: staff.name,
+        role,
+        branchId: staff.branchId ?? null,
+        branchName: staff.assignedStore,
+      },
     });
   }
 
   if (action === 'create-staff') {
-    const staffSession = requireStaffSession(req, res);
+    const staffSession = requireRole(
+      req,
+      res,
+      MANAGER_ROLES,
+      'Store manager privileges required to add staff accounts.'
+    );
     if (!staffSession) return;
-    if (!staffSession.isManager) {
-      return res.status(403).json({
-        ok: false,
-        error: 'Store manager privileges required to add staff accounts.',
-      });
-    }
+    const actorRole = staffRoleOf(staffSession);
 
     const cleanEmpId = String(employeeId || '').trim().toUpperCase();
     const cleanPin = String(staffPin || '').trim();
@@ -564,17 +591,43 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // A manager can add or reset staff for their own store only, and cannot
-    // overwrite another manager's account (use the bootstrap script for that).
+    // Role: explicit staffRole, or the older isManager flag. Branch managers add
+    // floor roles; only an org admin can add another branch manager.
+    const requestedRole: StaffRole = staffRole
+      ? (String(staffRole).trim().toUpperCase() as StaffRole)
+      : isManager
+        ? 'BRANCH_MANAGER'
+        : 'GUARD';
+    const allowedRoles: StaffRole[] =
+      actorRole === 'ORG_ADMIN'
+        ? ['BRANCH_MANAGER', 'GUARD', 'FLOOR_STAFF', 'CASHIER']
+        : ['GUARD', 'FLOOR_STAFF', 'CASHIER'];
+    if (!allowedRoles.includes(requestedRole)) {
+      return res.status(403).json({
+        ok: false,
+        code: 'ROLE_NOT_ALLOWED',
+        error: `You can add these roles: ${allowedRoles.join(', ')}.`,
+      });
+    }
+
+    // Staff are always added to the manager's own branch.
     const managerStore = String(staffSession.assignedStore || '').trim();
-    if (!managerStore) {
+    const managerBranchId = staffSession.branchId || null;
+    if (!managerStore && !managerBranchId) {
       return res.status(403).json({ ok: false, error: 'Your account has no store assigned.' });
     }
     if (assignedStore && String(assignedStore).trim() !== managerStore) {
       return res.status(403).json({ ok: false, error: 'You can only add staff to your own store.' });
     }
     const existingStaff = await dbGetStaffByEmployeeId(cleanEmpId);
-    if (existingStaff && (existingStaff.assignedStore !== managerStore || existingStaff.isManager)) {
+    const sameBranch = (s: BackendStaffAccount) =>
+      managerBranchId && s.branchId ? s.branchId === managerBranchId : s.assignedStore === managerStore;
+    if (
+      existingStaff &&
+      (!sameBranch(existingStaff) ||
+        existingStaff.employeeId === staffSession.employeeId ||
+        (existingStaff.isManager && actorRole !== 'ORG_ADMIN'))
+    ) {
       return res.status(409).json({
         ok: false,
         error: `Employee ID ${cleanEmpId} already exists. Choose a different ID.`,
@@ -582,15 +635,40 @@ export default async function handler(req: any, res: any) {
     }
 
     const { hash, salt } = hashSecret(cleanPin);
-    const created = await dbUpsertStaffAccount({
-      employeeId: cleanEmpId,
-      phone: cleanPhone,
-      name: cleanName,
-      assignedStore: managerStore,
-      pinHash: hash,
-      pinSalt: salt,
-      isActive: true,
-      isManager: Boolean(isManager),
+    let created: BackendStaffAccount;
+    try {
+      created = await dbUpsertStaffAccount({
+        employeeId: cleanEmpId,
+        phone: cleanPhone,
+        name: cleanName,
+        assignedStore: managerStore,
+        branchId: managerBranchId,
+        pinHash: hash,
+        pinSalt: salt,
+        isActive: true,
+        isManager: isManagerRole(requestedRole),
+        role: requestedRole,
+      });
+    } catch (err) {
+      if (err instanceof StaffWriteError) {
+        return res.status(err.code === 'PHONE_TAKEN' ? 409 : 400).json({ ok: false, code: err.code, error: err.message });
+      }
+      throw err;
+    }
+
+    await dbWriteAudit({
+      orgId: staffSession.orgId,
+      branchId: created.branchId ?? managerBranchId,
+      actorType: 'STAFF',
+      actorId: staffSession.employeeId,
+      action: existingStaff ? 'STAFF_UPDATE' : 'STAFF_CREATE',
+      entity: 'staff',
+      entityId: created.employeeId,
+      before: existingStaff
+        ? { role: existingStaff.role, branch: existingStaff.assignedStore, isActive: existingStaff.isActive }
+        : undefined,
+      after: { role: created.role, branch: created.assignedStore, isActive: created.isActive, pinReset: true },
+      ip,
     });
 
     return res.status(200).json({
@@ -602,12 +680,19 @@ export default async function handler(req: any, res: any) {
         assignedStore: created.assignedStore,
         isActive: created.isActive,
         isManager: created.isManager,
+        role: created.role,
       },
     });
   }
 
   if (action === 'adjust-trust') {
-    const staffSession = requireStaffSession(req, res);
+    // Floor staff help shoppers; they do not change trust scores.
+    const staffSession = requireRole(
+      req,
+      res,
+      ['BRANCH_MANAGER', 'GUARD', 'CASHIER'],
+      'Your role cannot change trust scores.'
+    );
     if (!staffSession) return;
 
     // Guards may apply a penalty (down to -30) or the +1 for a clean exit;
@@ -616,7 +701,7 @@ export default async function handler(req: any, res: any) {
     if (delta < -100 || delta > 100) {
       return res.status(400).json({ ok: false, error: 'Trust change must be between -100 and +100.' });
     }
-    if ((delta > 1 || delta < -30) && !staffSession.isManager) {
+    if ((delta > 1 || delta < -30) && !MANAGER_ROLES.includes(staffRoleOf(staffSession))) {
       return res.status(403).json({
         ok: false,
         code: 'MANAGER_REQUIRED',
@@ -627,11 +712,22 @@ export default async function handler(req: any, res: any) {
     if (!user || user.role === 'STORE_STAFF') {
       return res.status(404).json({ ok: false, error: 'User not found' });
     }
+    const before = user.trustScore;
     user.trustScore = Math.max(0, Math.min(100, user.trustScore + delta));
-    console.info(
-      `[ExpressCart] Trust ${delta >= 0 ? '+' : ''}${delta} for shopper ending ${cleanPhone.slice(-4)} by ${staffSession.employeeId}`
-    );
     const saved = await dbUpsertUser(user);
+    await dbWriteAudit({
+      orgId: staffSession.orgId,
+      branchId: staffSession.branchId,
+      actorType: 'STAFF',
+      actorId: staffSession.employeeId,
+      action: 'TRUST_ADJUST',
+      entity: 'shopper',
+      // Last 4 digits only: the audit log is readable by managers.
+      entityId: `******${cleanPhone.slice(-4)}`,
+      before: { trustScore: before },
+      after: { trustScore: saved.trustScore, delta },
+      ip,
+    });
     return res.status(200).json({ ok: true, userProfile: saved });
   }
 
@@ -692,4 +788,24 @@ export default async function handler(req: any, res: any) {
   }
 
   return res.status(400).json({ ok: false, error: 'Unsupported auth action' });
+}
+
+/** The profile the app shows for a signed-in staff member (never stored in users). */
+function staffProfileFromSession(
+  session: Omit<SessionPayload, 'iat' | 'exp'>,
+  legal: { legalAcceptedAt?: string; legalPolicyVersion?: string } = {}
+): BackendUserProfile {
+  return {
+    name: session.name,
+    phone: session.phone,
+    role: 'STORE_STAFF',
+    employeeId: session.employeeId,
+    assignedStore: session.assignedStore,
+    isVerified: true,
+    trustScore: 100,
+    walletBalance: 0,
+    verifiedAt: new Date().toISOString(),
+    legalAcceptedAt: legal.legalAcceptedAt,
+    legalPolicyVersion: legal.legalPolicyVersion,
+  };
 }
