@@ -1886,3 +1886,48 @@ export async function dbHitRateLimit(
 export function _resetMemoryRateLimits(): void {
   _memoryRateLimits.clear();
 }
+
+// ---------------------------------------------------------------------------
+// Per-store config source (new multi-store tables, migration 002)
+// ---------------------------------------------------------------------------
+
+export interface BranchConfigSource {
+  org: { id: string; slug: string; name: string; branding: unknown; settings: unknown };
+  branch: { id: string; code: string; name: string; shortName: string | null; settings: unknown };
+}
+
+/**
+ * Finds an active branch by its UUID, legacy store ID, name or short name.
+ * Returns null if no such branch, or undefined when the multi-store tables are
+ * not available (local JSON database, or migrations not applied yet).
+ */
+export async function dbGetBranchConfigSource(ref: string): Promise<BranchConfigSource | null | undefined> {
+  const key = String(ref || '').trim();
+  if (!key) return null;
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (!pgReady) return undefined;
+  const sql = getSql()!;
+  let rows: any[];
+  try {
+    rows = (await sql`
+      SELECT o.id AS org_id, o.slug, o.name AS org_name, o.branding, o.settings AS org_settings,
+             b.id AS branch_id, b.code, b.name AS branch_name, b.short_name, b.settings AS branch_settings
+      FROM branches b
+      JOIN organizations o ON o.id = b.org_id
+      WHERE b.is_active AND o.is_active
+        AND (b.id::text = ${key} OR b.legacy_store_id = ${key} OR b.name = ${key} OR b.short_name = ${key})
+      ORDER BY (b.id::text = ${key}) DESC, (b.legacy_store_id = ${key}) DESC, b.created_at
+      LIMIT 1
+    `) as any[];
+  } catch (err: any) {
+    // 42P01 = table does not exist yet (migrations not applied)
+    if (err?.code === '42P01') return undefined;
+    throw err;
+  }
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    org: { id: r.org_id, slug: r.slug, name: r.org_name, branding: r.branding, settings: r.org_settings },
+    branch: { id: r.branch_id, code: r.code, name: r.branch_name, shortName: r.short_name, settings: r.branch_settings },
+  };
+}

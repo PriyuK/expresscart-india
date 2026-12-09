@@ -84,24 +84,26 @@ One typed schema (zod) in `shared/config.ts`, used by both backend and app:
 
 | Key | Type / default | What it controls |
 |---|---|---|
-| `modules.familyMode` | bool / false | Two-phone family carts |
+| `modules.familyMode` | bool / true | Two-phone family carts |
 | `modules.counterHandoff` | bool / true | Low-trust shoppers sent to counter; enables `CASHIER` |
 | `modules.weightCheck` | bool / false | Guard weighs the cart (USB/BLE scale) |
-| `modules.cartWatchHints` | bool / false | On-phone camera hints (never lowers trust by itself) |
+| `modules.cartWatchHints` | bool / true | On-phone camera hints (never lowers trust by itself) |
 | `modules.trustScoring` | bool / true | Trust score affects audits / counter routing |
 | `modules.floorTasks` | bool / true | Floor staff app + "call staff" button for shoppers |
 | `audit.randomRate` | 0–1 / 0.1 | Share of orders with a random item audit |
-| `audit.highValuePaise` | int / 50000 | Items above this always audited |
-| `exitPass.expiryMinutes` | int / 30 | Exit QR validity |
-| `checkout.maxItemsSelfCheckout` | int / 60 | Above this → counter |
+| `audit.highValuePaise` | int / 30000 | Items above this always audited |
+| `exitPass.expiryMinutes` | int / 45 | Exit QR validity |
+| `checkout.maxItemsSelfCheckout` | int / 200 | Above this → counter |
 | `checkout.minOrderPaise` | int / 100 | Razorpay minimum |
+| `checkout.counterBelowTrust` | 0–100 / 40 | Shoppers below this trust score go to the counter |
 | `checkout.blockedCategories` | string[] / [] | e.g. tobacco, alcohol → counter only |
 | `payments.methods` | string[] / ["UPI","CARD"] | Shown in checkout |
 | `branding` | logo, colors, display name | Shopper app look per org |
 
 - Backend: `GET /api/config?branchId=` returns the resolved config. **Every rule is enforced on the server too.**
 - App: `useFeature('familyMode')` hides or shows screens and buttons.
-- Managers can only change keys the org/platform marks as `branchEditable`.
+- Managers can only change keys the org/platform marks as `branchEditable` (platform default: weight check, floor tasks, audit rate and high-value line, exit-pass expiry, max self-checkout items).
+- Defaults mirror how the pilot behaves today, so gating a feature by config never changes a live store by surprise. Invalid values and unknown keys are dropped and logged, never applied.
 
 ## 5. POS integration (both Excel and API)
 
@@ -221,6 +223,7 @@ Each phase = its own branch + PR. The app must still run after every PR. No new 
 | 0 | **Safety net** (2–3 days) | CI (tsc + lint + tests) green; `server.mjs` removed; server refuses to start without secret / DB / Razorpay / SMS config in production; seeded PINs and `pilotOtp` removed; first-admin bootstrap script; tests for pricing, exit pass, auth |
 | 1 | **Multi-store data foundation** (1–1.5 wk) | Schema above via migrations; existing data migrated into a default org + branch; money in paise. *Done on `phase-1-multistore`: migrations 001–003, runner + CLI, `shared/money.ts`, tests on an in-memory Postgres. App behaviour unchanged.* |
 | 2a | **Security fixes on current tables** | *Done on `phase-2a-security`:* rate limits (OTP send/verify, staff PIN, manager PIN, family join) in Postgres; counter checkout and online payment priced by one server function (`backend/lib/pricing.ts`), phone and counts/weights never taken from the client; unguessable order IDs; orders, order-status and family need a session and are owner-only; family rooms bound to the two members' phones; expired-pass override and counter refunds need a manager (signed in, or ID + PIN on the guard's phone); guards limited to −30/+1 trust changes; catalogue writes manager-only; managers add staff to their own store only; "Buy 3+ get 15% off" label fixed |
+| 2b | **Offers engine + store config** | *Done on `phase-2b-offers-config`:* `shared/offers.ts` (all six rule types, priority/stacking, time windows, paise; legacy `offerType` adapter proven identical to the old maths on ~170k cases) now prices both the app preview and the server bill; `shared/config.ts` (zod) resolves platform → org → branch with branch-editable keys; `GET /api/config?branch=` returns config + chain branding |
 | 2 | **Backend core** (1–1.5 wk) | Thin handlers + services; session carries org/branch/role; `requireRole` + tenancy scope everywhere; zod validation; rate limits (OTP, PIN, family); config resolver; offers engine in `shared/`; server-chosen audits; audit log |
 | 3 | **Catalog & POS** (1 wk) | Excel/CSV upload with saved mapping, preview diff, apply, rollback; REST connector + cron; daily sales export |
 | 4 | **Staff app** (1.5 wk) | New `apps/staff` with its own login and URL; `guard.tsx` split into guard screens; floor staff screens; role-based home; override approval flow; staff screens removed from the customer app |

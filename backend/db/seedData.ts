@@ -1,3 +1,5 @@
+import { evaluateLegacyLine } from '../../shared/offers';
+import { paiseToRupees, rupeesToPaise } from '../../shared/money';
 export type OfferType = 'NONE' | 'BOGO' | 'BUY_2_EXTRA_10_OFF' | 'BUY_3_GET_15_OFF';
 
 export type PriceSource =
@@ -92,19 +94,15 @@ export const SEED_PRODUCTS_BY_BARCODE: Record<string, BackendCatalogItem> =
     return acc;
   }, {} as Record<string, BackendCatalogItem>);
 
+/** Legacy per-product offer discount in rupees, priced by the shared offers engine. */
 export function computeBackendPromoDiscount(
   item: { storePrice: number; offerType?: OfferType },
   quantity: number
 ): number {
-  const offer = item.offerType || 'NONE';
-  if (offer === 'BOGO') {
-    return Math.floor(quantity / 2) * item.storePrice;
-  }
-  if (offer === 'BUY_2_EXTRA_10_OFF' && quantity >= 2) {
-    return Math.round(item.storePrice * quantity * 0.1);
-  }
-  if (offer === 'BUY_3_GET_15_OFF' && quantity >= 3) {
-    return Math.round(item.storePrice * quantity * 0.15);
-  }
-  return 0;
+  const line = evaluateLegacyLine(
+    Number.isFinite(item.storePrice) ? rupeesToPaise(item.storePrice) : 0,
+    quantity,
+    item.offerType
+  );
+  return paiseToRupees(line.discountPaise);
 }
