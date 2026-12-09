@@ -143,6 +143,8 @@ describe('apply and undo', () => {
     expect(await row(PAREL, '222')).toMatchObject({ source: 'CSV', price_paise: 4500 });
     expect(Number((await row(THANE, '222')).price_paise)).toBe(5000);
     expect(Number((await row(PAREL, '444')).stock_qty)).toBe(12);
+    // Staff item lookup shows stock on hand
+    expect((await db.dbGetBranchProduct((await db.dbResolveBranch(PAREL))!.id, '444'))?.stockQty).toBe(12);
     const parel = await pricing.priceCart([{ barcode: '222', quantity: 2 }], [], { store: PAREL });
     expect(parel.ok && parel.cart.promoSavings).toBe(9);
 

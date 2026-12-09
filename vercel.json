@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npx expo export --platform web && node scripts/patch-web-html.mjs",
+  "buildCommand": "npm run build:web",
   "outputDirectory": "dist",
   "framework": null,
   "rewrites": [
@@ -14,6 +14,14 @@
     {
       "source": "/api/(.*)",
       "destination": "/api/$1"
+    },
+    {
+      "source": "/staff",
+      "destination": "/staff/index.html"
+    },
+    {
+      "source": "/staff/(.*)",
+      "destination": "/staff/index.html"
     },
     {
       "source": "/((?!api/).*)",

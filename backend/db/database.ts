@@ -2327,6 +2327,7 @@ function mapBranchProductRow(r: any): BackendCatalogItem {
     isHighValueAudit: Boolean(r.is_high_value_audit),
     imageUrl: r.image_url || undefined,
     priceSource: (r.price_source as any) || 'ESTIMATED',
+    stockQty: r.stock_qty === null || r.stock_qty === undefined ? undefined : Number(r.stock_qty),
   };
 }
 
