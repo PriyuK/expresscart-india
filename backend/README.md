@@ -18,6 +18,8 @@ This `backend/` folder is a **100% self-contained Vercel Serverless & Node.js Ba
 - `lib/pricing.ts` — The only place a cart is priced: catalogue prices, weights and offers for online payment and counter checkout alike
 - `lib/rateLimit.ts` — Postgres-backed limits on OTP, staff/manager PIN and family PIN attempts (429 with `Retry-After`)
 - `lib/staffAuth.ts` — Manager approval (signed-in manager, or manager ID + PIN) for expired-pass overrides and refunds
+- `npm run staff -- branches | show | assign | deactivate` — staff admin until the manager dashboard exists (`scripts/staffAdmin.ts`). Like `bootstrap:manager`, it uses DATABASE_URL, or else `.env.local` in the current folder, and says which.
+- Audit log: `dbWriteAudit()` records sign-ins, staff changes, trust changes, expired-pass overrides, refunds and catalogue changes in `audit_log` (never PINs or hashes; shopper phones as last 4 digits)
 - `api/config.ts` — `GET /api/config?branch=<branch id | legacy store id | name>`: resolved store config and chain branding (public, no secrets)
 - `../shared/offers.ts` — Offers engine used by both the app preview and the server bill (paise); `../shared/config.ts` — store config schema and resolver
 - `scripts/migrate.ts` — `npm run db:migrate` (add `-- --dry-run` to preview) and `npm run db:backfill`

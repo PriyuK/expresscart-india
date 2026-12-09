@@ -5,6 +5,7 @@ import {
   dbBulkUpsertProducts,
   dbDeleteProduct,
   dbUpsertStore,
+  dbWriteAudit,
 } from '../db/database';
 import {
   BackendCatalogItem,
@@ -18,6 +19,7 @@ import {
   IndiaCatalogSyncBatch,
 } from '../lib/openSourceCatalog';
 import { requireStaffSession } from '../lib/auth';
+import { clientIp } from '../lib/rateLimit';
 
 const VALID_OFFER_TYPES = new Set<OfferType>([
   'NONE',
@@ -134,6 +136,18 @@ export default async function handler(req: any, res: any) {
         error: 'Only a store manager can change products, prices or store details.',
       });
     }
+    const audit = (action: string, entity: string, entityId: string | null, after?: unknown) =>
+      dbWriteAudit({
+        orgId: staffSession.orgId,
+        branchId: staffSession.branchId,
+        actorType: 'STAFF',
+        actorId: staffSession.employeeId,
+        action,
+        entity,
+        entityId,
+        after,
+        ip: clientIp(req),
+      });
 
     const body =
       typeof req.body === 'string'
@@ -158,6 +172,12 @@ export default async function handler(req: any, res: any) {
       try {
         const imported = await fetchRealIndiaHypermarketCatalog(resolvedBatch);
         await dbBulkUpsertProducts(imported, Boolean(replaceAll));
+        await audit('CATALOG_IMPORT', 'product', null, {
+          source: 'OPEN_FACTS_INDIA',
+          batch: resolvedBatch,
+          count: imported.length,
+          replaceAll: Boolean(replaceAll),
+        });
         const { products } = await dbGetCatalogAndStores();
         return res.status(200).json({
           ok: true,
@@ -210,6 +230,11 @@ export default async function handler(req: any, res: any) {
         validItems,
         Boolean(body.replaceAll)
       );
+      await audit('CATALOG_BULK_UPSERT', 'product', null, {
+        count: importedCount,
+        skipped: skippedCount,
+        replaceAll: Boolean(body.replaceAll),
+      });
       const { products } = await dbGetCatalogAndStores();
       return res.status(200).json({
         ok: true,
@@ -226,6 +251,7 @@ export default async function handler(req: any, res: any) {
         return res.status(400).json({ ok: false, error: 'Barcode is required' });
       }
       await dbDeleteProduct(barcode);
+      await audit('PRODUCT_DELETE', 'product', barcode);
       const { products } = await dbGetCatalogAndStores();
       return res.status(200).json({
         ok: true,
@@ -288,6 +314,7 @@ export default async function handler(req: any, res: any) {
         catalogSizeKb: Math.max(1, Number(rawStore.catalogSizeKb) || 412),
       };
       const savedStore = await dbUpsertStore(storeToSave);
+      await audit('STORE_UPSERT', 'store', savedStore.id, { name: savedStore.name });
       const { stores } = await dbGetCatalogAndStores();
       return res.status(200).json({
         ok: true,
@@ -305,6 +332,12 @@ export default async function handler(req: any, res: any) {
         });
       }
       const savedProduct = await dbUpsertProduct(itemToSave);
+      await audit('PRODUCT_UPSERT', 'product', savedProduct.barcode, {
+        name: savedProduct.name,
+        mrp: savedProduct.mrp,
+        storePrice: savedProduct.storePrice,
+        offerType: savedProduct.offerType,
+      });
       const { products } = await dbGetCatalogAndStores();
       return res.status(200).json({
         ok: true,
