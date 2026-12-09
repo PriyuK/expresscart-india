@@ -8,6 +8,7 @@
  *     --phone 9876543210 --store "Pilot Store #01" [--deactivate-demo]
  */
 import * as crypto from 'crypto';
+import { neon } from '@neondatabase/serverless';
 import { hashSecret } from '../lib/auth';
 import { dbGetStaffByEmployeeId, dbUpsertStaffAccount } from '../db/database';
 
@@ -35,6 +36,34 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+/** Connects once before doing anything, and explains failures without printing the password. */
+async function checkDatabase(url: string) {
+  let host = '(unreadable)';
+  try {
+    const parsed = new URL(url);
+    if (!/^postgres(ql)?:$/.test(parsed.protocol)) {
+      fail(
+        `DATABASE_URL must start with postgresql:// (it starts with "${url.slice(0, 12)}..."). ` +
+          'Copy the full connection string from Vercel or Neon.'
+      );
+    }
+    host = parsed.host;
+  } catch {
+    fail(
+      `DATABASE_URL is not a valid connection string (it starts with "${url.slice(0, 12)}..."). ` +
+        'Copy the full postgresql://... value from Vercel or Neon.'
+    );
+  }
+  console.log(`Connecting to ${host} ...`);
+  try {
+    const sql = neon(url);
+    await sql`SELECT 1`;
+    console.log('✓ Database reachable');
+  } catch (err: any) {
+    fail(`Could not connect to ${host}: ${err?.message || String(err)}`);
+  }
+}
+
 async function main() {
   const args = readArgs(process.argv.slice(2));
   const employeeId = String(args['employee-id'] || '').trim().toUpperCase();
@@ -50,8 +79,11 @@ async function main() {
   if (DEMO_EMPLOYEE_IDS.includes(employeeId)) {
     fail(`${employeeId} is a retired demo ID. Choose a new employee ID.`);
   }
-  if (!process.env.DATABASE_URL && !process.env.POSTGRES_URL) {
+  const dbUrl = (process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim();
+  if (!dbUrl) {
     console.warn('! DATABASE_URL is not set: writing to the local development database only.');
+  } else {
+    await checkDatabase(dbUrl);
   }
 
   const pin = crypto.randomInt(100000, 1000000).toString();
