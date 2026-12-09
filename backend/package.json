@@ -2,10 +2,9 @@
   "name": "expresscart-india-backend",
   "version": "1.0.0",
   "description": "Dedicated Serverless & Node Backend API + PostgreSQL Database for ExpressCart India",
-  "main": "server.mjs",
   "scripts": {
-    "start": "node server.mjs",
-    "dev": "node server.mjs",
+    "start": "cd .. && npx tsx backend/devServer.ts",
+    "dev": "cd .. && npx tsx backend/devServer.ts",
     "deploy": "npx vercel --prod"
   },
   "dependencies": {
@@ -16,4 +15,3 @@
     "typescript": "~6.0.3"
   }
 }
-

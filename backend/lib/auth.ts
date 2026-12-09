@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isDeployedEnv, resolveHmacSecret } from './runtimeConfig';
 
 export interface SessionPayload {
   role: 'SHOPPER' | 'STORE_STAFF';
@@ -12,8 +13,6 @@ export interface SessionPayload {
   iat: number;
   exp: number;
 }
-
-const FALLBACK_DEV_SECRET = 'expresscart-india-hmac-secret-2026';
 
 export function readEnvFileVar(key: string): string {
   const candidates = [
@@ -55,7 +54,7 @@ function getEnv(key: string): string {
 }
 
 export function getAuthSecret(): string {
-  return getEnv('EXPRESSCART_HMAC_SECRET') || FALLBACK_DEV_SECRET;
+  return resolveHmacSecret(getEnv('EXPRESSCART_HMAC_SECRET'));
 }
 
 export function hashSecret(plain: string): { hash: string; salt: string } {
@@ -198,7 +197,7 @@ export function requireStaffSession(req: any, res: any): SessionPayload | null {
 
 export type SmsDeliveryResult = {
   delivered: boolean;
-  deliveryMode: 'TWILIO' | 'FAST2SMS' | 'MSG91' | 'PILOT_FALLBACK';
+  deliveryMode: 'TWILIO' | 'FAST2SMS' | 'MSG91' | 'PILOT_FALLBACK' | 'NOT_CONFIGURED';
   error?: string;
 };
 
@@ -327,6 +326,15 @@ export async function sendSmsOtp(
     }
   }
 
-  // Pilot fallback when no SMS provider keys are configured yet
+  // Deployed environments must never hand out OTP codes without an SMS provider
+  if (isDeployedEnv()) {
+    return {
+      delivered: false,
+      deliveryMode: 'NOT_CONFIGURED',
+      error: 'SMS OTP is not configured on the server',
+    };
+  }
+
+  // Local development only: the code is returned to the client for testing
   return { delivered: false, deliveryMode: 'PILOT_FALLBACK' };
 }

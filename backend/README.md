@@ -11,7 +11,9 @@ This `backend/` folder is a **100% self-contained Vercel Serverless & Node.js Ba
 - `db/schema.sql` — Full PostgreSQL schema (`stores`, `products`, `users`, `family_sessions`, `orders`)
 - `db/database.ts` — Auto-migrating PostgreSQL repository (automatically creates tables & seeds all 18 products on first connection, with local fallback if `DATABASE_URL` is not yet set)
 - `db/seedData.ts` — Initial store branches, SKUs, visual package signatures, and Mart Promo rules
-- `server.mjs` — Standalone local Node HTTP server (`npm run start`)
+- `devServer.ts` — Local development server on port 4000 (`npm run api` from the project root). It runs the same `api/*` handlers Vercel deploys, so there is only one backend implementation.
+- `lib/runtimeConfig.ts` — Fail-closed checks: on deployed environments the backend refuses weak/missing secrets, the temp-file database and OTP codes in responses. `GET /api/health` lists any missing settings (names only).
+- `scripts/bootstrapManager.ts` — Creates the first store manager with a one-time PIN (`npm run bootstrap:manager -- --employee-id MGR-001 --name "..." --phone 98xxxxxxxx --store "..." --deactivate-demo`). Staff accounts are no longer seeded.
 - `vercel.json` & `package.json` — Ready for standalone Vercel deployment
 
 ## How to Deploy `backend/` to Vercel with a Dedicated PostgreSQL Database
