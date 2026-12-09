@@ -41,8 +41,10 @@ product_master     barcode, name, brand, image_url, category      -- optional en
 offers             id, org_id, branch_id NULL(=all branches of org), name, type, rule jsonb,
                    starts_at, ends_at, priority, stackable, is_active
 offer_products     offer_id, branch_product_id
-shoppers           id, phone, name, created_at, legal_accepted_at, policy_version
-shopper_org_stats  shopper_id, org_id, trust_score, orders_count, incidents_count
+shoppers           id, phone, name, created_at, legal_accepted_at, policy_version,
+                   trust_score            -- GLOBAL across all chains (decided 2026-12-09)
+trust_events       id, shopper_id, org_id, branch_id, delta, reason, order_id NULL,
+                   staff_id NULL, created_at   -- every trust change, with where and why
 staff              id, org_id, branch_id NULL(org-level), employee_id, name, phone, role,
                    pin_hash, pin_salt, is_active, last_login_at
                    UNIQUE (org_id, employee_id)
@@ -68,8 +70,9 @@ audit_log          id, org_id, branch_id, actor_type, actor_id, action, entity, 
 Rules:
 - **Every staff/manager query is scoped by `org_id` + `branch_id` taken from the session token, never from the request body.**
 - Billing prices come **only** from `branch_products`. Open Food Facts etc. may fill names/images, never prices.
-- Migrations live in `backend/src/db/migrations/` (drizzle-kit or node-pg-migrate). No more `ALTER TABLE` on cold start.
-- A one-time script moves today's data into a default organization + branch.
+- Migrations live in `backend/db/migrations/` as plain numbered SQL files, applied by `npm run db:migrate` (`backend/db/migrate.ts`). The cold-start `CREATE TABLE IF NOT EXISTS` in `database.ts` is removed at the Phase 2 cutover.
+- Existing data is copied by `expresscart_backfill_legacy()` (migration `003`): one organization per legacy `stores.chain`, one branch per store, the global product list copied to every branch. It is idempotent and is re-run at the Phase 2 cutover.
+- Deviation from the table above: `orders` keeps its existing text `order_id` (exit passes already issued reference it); the new columns (`org_id`, `branch_id`, `shopper_id`, `order_no`, `*_paise`) are added to it instead of creating a second orders table.
 
 ## 4. Per-store customization (feature config)
 
@@ -136,11 +139,29 @@ The calculator lives in `shared/offers.ts` and runs on **both** sides: the app f
 
 ## 7. What each app gets
 
+**Two separate apps (decided 2026-12-09).** The product ships as two apps that never mix:
+
+| App | Who uses it | Contains |
+|---|---|---|
+| **ExpressCart** (customer app) | Shoppers only | Scan, cart, pay, exit QR, orders, family mode |
+| **ExpressCart Staff** | Guard, floor staff, branch manager, org admin | Staff login → role-based home: guard gate, floor tasks, manager dashboard |
+
+- Separate installs / URLs (e.g. `shop.<domain>` and `staff.<domain>`), separate icons and names.
+- The customer app contains **no** staff screens or staff login; the staff app contains **no** shopper flow.
+- Shopper sessions are rejected by staff endpoints and vice versa (session `aud` = `shopper` | `staff`).
+- Both apps share one backend and one `shared/` package (types, money, offers engine, API client).
+
+### Customer app
+
 **Shopper**
 - Branch auto-detect (GPS) → that branch's catalog, offers and branding.
 - Scan, cart, offers preview, Razorpay pay, exit QR, receipts from the server.
 - "Call staff" button (creates a `CUSTOMER_HELP` floor task) if `floorTasks` is on.
 - Family mode only if enabled.
+
+### Staff app
+
+One login screen (employee ID + PIN). After login the app opens the home for that person's role; a manager can also open the guard and floor screens.
 
 **Guard**
 - Staff login (employee ID + PIN), branch-scoped.
@@ -155,7 +176,7 @@ The calculator lives in `shared/offers.ts` and runs on **both** sides: the app f
 - Scan any shelf item → price, stock, active offers, aisle; flag a wrong shelf tag.
 - Mark restock done (writes `stock_movements`).
 
-**Branch manager** (desktop-first web, `/manager`)
+**Branch manager** (in the staff app; works on phone, laid out for desktop)
 - **Today**: sales, orders, average basket, self-checkout vs counter, live shoppers.
 - **Exit gate**: pass/fail rate, overrides, flagged orders.
 - **Orders**: search, detail, refunds.
@@ -170,23 +191,26 @@ The calculator lives in `shared/offers.ts` and runs on **both** sides: the app f
 
 ## 8. Code structure (target)
 
+One repository (npm workspaces), three deployables: customer app, staff app, API.
+
 ```
-shared/                 types, config schema, offers engine, money helpers (used by app + backend)
+apps/
+  customer/             Expo app — shoppers only (home, shop, checkout, orders, family)
+  staff/                Expo app — staff only
+    app/login           employee ID + PIN
+    app/guard/          gate, order review, audit, incident
+    app/floor/          tasks, item lookup
+    app/manager/        dashboard sections (§7)
+shared/                 types, config schema, offers engine, money helpers, API client, UI kit
 backend/
   api/                  thin Vercel handlers only (parse → auth → call service → respond)
   src/db/               schema + migrations
-  src/middleware/       session, requireRole, tenancy scope, rate limit
+  src/middleware/       session (with aud), requireRole, tenancy scope, rate limit
   src/services/         auth, config, catalog, offers, orders, payments, exit, tasks, reports
   src/pos/              connectors (excel, csv, rest) + import jobs
-app/
-  (shopper)/            home, shop, checkout, orders
-  (staff)/guard/        gate, order review, audit, incident
-  (staff)/floor/        tasks, item lookup
-  (manager)/            dashboard sections
-features/               client hooks/stores per feature (cart, session, family, tasks…)
 ```
 
-`backend/server.mjs` is deleted; local dev uses `vercel dev`.
+`backend/server.mjs` is deleted; local dev uses `npm run api` (`backend/devServer.ts`).
 
 ## 9. Phases
 
@@ -195,19 +219,24 @@ Each phase = its own branch + PR. The app must still run after every PR. No new 
 | # | Phase | Done when |
 |---|---|---|
 | 0 | **Safety net** (2–3 days) | CI (tsc + lint + tests) green; `server.mjs` removed; server refuses to start without secret / DB / Razorpay / SMS config in production; seeded PINs and `pilotOtp` removed; first-admin bootstrap script; tests for pricing, exit pass, auth |
-| 1 | **Multi-store data foundation** (1–1.5 wk) | Schema above via migrations; existing data migrated into a default org + branch; money in paise |
+| 1 | **Multi-store data foundation** (1–1.5 wk) | Schema above via migrations; existing data migrated into a default org + branch; money in paise. *Done on `phase-1-multistore`: migrations 001–003, runner + CLI, `shared/money.ts`, tests on an in-memory Postgres. App behaviour unchanged.* |
 | 2 | **Backend core** (1–1.5 wk) | Thin handlers + services; session carries org/branch/role; `requireRole` + tenancy scope everywhere; zod validation; rate limits (OTP, PIN, family); config resolver; offers engine in `shared/`; server-chosen audits; audit log |
 | 3 | **Catalog & POS** (1 wk) | Excel/CSV upload with saved mapping, preview diff, apply, rollback; REST connector + cron; daily sales export |
-| 4 | **Staff apps** (1.5 wk) | `guard.tsx` split into guard screens; floor staff app; role-based home; override approval flow |
-| 5 | **Manager + org admin dashboard** (2 wk) | Sections in §7 backed by SQL aggregate endpoints |
-| 6 | **Shopper app refactor** (1 wk) | `useCartStore` split; config-gated features; per-org branding; call-staff; receipts from server |
+| 4 | **Staff app** (1.5 wk) | New `apps/staff` with its own login and URL; `guard.tsx` split into guard screens; floor staff screens; role-based home; override approval flow; staff screens removed from the customer app |
+| 5 | **Manager + org admin dashboard** (2 wk) | Sections in §7 inside the staff app, backed by SQL aggregate endpoints |
+| 6 | **Customer app refactor** (1 wk) | Moved to `apps/customer`; `useCartStore` split; config-gated features; per-org branding; call-staff; receipts from server |
 | 7 | **Pilot hardening** (ongoing) | Sentry, backups, load test, DPDP retention, neutral store names |
 
 Rough total for one developer: **9–11 weeks**.
 
 ## 10. Open decisions
 
-1. **One shopper app for all stores, or a white-label app per chain?** Plan assumes one app with per-org branding; white-label builds can come later from the same code.
-2. **Must scan-and-go sales be pushed into the POS in real time**, or is a daily export enough to start?
-3. **Is the counter/cashier flow still needed** at the pilot branch?
-4. **Trust score: per chain or global?** Plan assumes per chain (`shopper_org_stats`).
+Decided 2026-12-09:
+
+1. **Two separate apps** (customer, staff), and **one customer app for all chains** with per-chain logo and colours loaded from the branch config.
+2. **Sales to POS: daily export** (Excel/CSV per branch). No real-time push needed; `pushSales` stays optional for later.
+4. **Trust score is global** — one score per shopper across all chains (`shoppers.trust_score`), with every change logged in `trust_events` (which chain/branch, why, who). The privacy policy must say trust signals are shared across participating stores (DPDP).
+
+Still open:
+
+3. **Is the counter/cashier flow still needed** at the pilot branch? Until answered, the existing counter flow is kept, behind `modules.counterHandoff`.
