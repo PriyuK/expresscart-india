@@ -42,6 +42,7 @@ import {
   ICON,
   TOUCH_TARGET,
 } from '../theme/tokens';
+import { DARK as EC_DARK, LIGHT as EC_LIGHT, FONT as EC_FONT } from '../theme/ec';
 
 export interface ScannerViewProps {
   onScan: (data: string) => void;
@@ -117,7 +118,7 @@ export default function ScannerView({
   onManualSubmitOverride,
 }: ScannerViewProps) {
   const isDarkMode = useCartStore((s) => s.isDarkMode);
-  const COLORS = getThemeColors(isDarkMode);
+  const COLORS = useMemo(() => scannerColors(isDarkMode), [isDarkMode]);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
 
   const resolvedHudPrompt =
@@ -966,7 +967,25 @@ export default function ScannerView({
   );
 }
 
-const createStyles = (COLORS: ThemeColors) =>
+type ScannerColors = ThemeColors & { onAccent: string };
+
+/** Old token shape, filled from the new ExpressCart palette. */
+function scannerColors(isDarkMode?: boolean): ScannerColors {
+  const p = isDarkMode ? EC_DARK : EC_LIGHT;
+  return {
+    ...getThemeColors(isDarkMode),
+    accent: p.green,
+    onAccent: p.onGreen,
+    danger: p.danger,
+    background: p.bg,
+    surface: p.surface,
+    divider: p.border,
+    textPrimary: p.text,
+    textSecondary: p.textMuted,
+  };
+}
+
+const createStyles = (COLORS: ScannerColors) =>
   StyleSheet.create({
     container: {
       flex: 1,
@@ -998,14 +1017,14 @@ const createStyles = (COLORS: ThemeColors) =>
       paddingHorizontal: SPACING.page,
     },
     standbyPrice: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.bodySize,
       fontWeight: TYPOGRAPHY.weightSemibold,
       color: COLORS.textPrimary,
       marginBottom: SPACING.xs,
     },
     standbySub: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.captionSize,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.textSecondary,
@@ -1032,13 +1051,13 @@ const createStyles = (COLORS: ThemeColors) =>
       borderRadius: RADIUS.card,
     },
     enableCameraBtnText: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.bodySize,
       fontWeight: TYPOGRAPHY.weightSemibold,
-      color: COLORS.white,
+      color: COLORS.onAccent,
     },
     overlaySub: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.captionSize,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.textSecondary,
@@ -1077,7 +1096,7 @@ const createStyles = (COLORS: ThemeColors) =>
       backgroundColor: 'rgba(11, 107, 79, 0.2)',
     },
     liveHudText: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.captionSize,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.white,
@@ -1106,7 +1125,7 @@ const createStyles = (COLORS: ThemeColors) =>
       minHeight: 32,
     },
     torchBtnText: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: 11,
       fontWeight: TYPOGRAPHY.weightSemibold,
       color: COLORS.white,
@@ -1124,14 +1143,14 @@ const createStyles = (COLORS: ThemeColors) =>
       gap: SPACING.xs,
     },
     coveredAlarmTitle: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.sectionHeadingSize,
       fontWeight: TYPOGRAPHY.weightSemibold,
       color: COLORS.white,
       textAlign: 'center',
     },
     coveredAlarmSub: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: TYPOGRAPHY.captionSize,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.white,
@@ -1155,7 +1174,7 @@ const createStyles = (COLORS: ThemeColors) =>
       borderRadius: 4,
     },
     cartWatchBadgeText: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: 11,
       fontWeight: TYPOGRAPHY.weightSemibold,
       color: COLORS.white,
@@ -1188,7 +1207,7 @@ const createStyles = (COLORS: ThemeColors) =>
       flex: 1,
       height: 38,
       minWidth: 0,
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: 16,
       fontWeight: TYPOGRAPHY.weightRegular,
       color: COLORS.textPrimary,
@@ -1219,9 +1238,9 @@ const createStyles = (COLORS: ThemeColors) =>
       opacity: 0.4,
     },
     manualSubmitText: {
-      fontFamily: FONTS.sans,
+      fontFamily: EC_FONT,
       fontSize: 13,
       fontWeight: TYPOGRAPHY.weightSemibold,
-      color: COLORS.white,
+      color: COLORS.onAccent,
     },
   });

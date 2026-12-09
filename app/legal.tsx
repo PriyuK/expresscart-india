@@ -1,25 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import {
-  StyleSheet,
-  Text,
-  View,
-  TouchableOpacity,
-  ScrollView,
-  SafeAreaView,
-} from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { ScrollView, View } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { Check } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCartStore } from '../store/useCartStore';
-import {
-  ThemeColors,
-  getThemeColors,
-  FONTS,
-  TYPOGRAPHY,
-  SPACING,
-  RADIUS,
-  ICON,
-  TOUCH_TARGET,
-} from '../theme/tokens';
+import { RADII, SPACE } from '../theme/ec';
+import { Button, Card, Glass, ScreenHeader, Segmented, Text, useTheme } from '../components/ui';
 
 type LegalTab = 'terms' | 'privacy' | 'refunds' | 'contact';
 
@@ -156,8 +141,9 @@ function normalizeTab(raw?: string): LegalTab {
 export default function LegalScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: string }>();
+  const insets = useSafeAreaInsets();
+  const { c } = useTheme();
   const {
-    isDarkMode,
     legalAccepted,
     legalAcceptedAt,
     setLegalAccepted,
@@ -165,8 +151,6 @@ export default function LegalScreen() {
     sessionToken,
   } = useCartStore();
 
-  const COLORS = getThemeColors(isDarkMode);
-  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
 
   const [activeTab, setActiveTab] = useState<LegalTab>(() =>
     normalizeTab(params.tab)
@@ -189,269 +173,72 @@ export default function LegalScreen() {
 
   const pageTitle =
     activeTab === 'terms'
-      ? 'Terms & Conditions'
+      ? 'Terms and conditions'
       : activeTab === 'privacy'
-      ? 'Privacy Policy (India)'
+      ? 'Privacy policy'
       : activeTab === 'refunds'
-      ? 'Refund & Cancellation Policy'
-      : 'Contact & Grievance Desk';
+      ? 'Refunds and cancellations'
+      : 'Help and complaints';
 
   const handleConfirmConsent = () => {
     setLegalAccepted(true);
-    router.back();
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
   };
 
   return (
-    <SafeAreaView style={styles.screen}>
-      <View style={styles.topTabsWrap}>
-        <View style={styles.segmentedTabs}>
-          {(
-            [
-              { id: 'terms', label: 'Terms' },
-              { id: 'privacy', label: 'Privacy' },
-              { id: 'refunds', label: 'Refunds' },
-              { id: 'contact', label: 'Contact' },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                style={[styles.tabBtn, active && styles.tabBtnActive]}
-                onPress={() => setActiveTab(tab.id)}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.tabBtnText,
-                    active && styles.tabBtnTextActive,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {tab.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      </View>
-
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: SPACE.lg, paddingTop: insets.top + SPACE.lg, paddingBottom: insets.bottom + 180 }}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.introBlock}>
-          <Text style={styles.pageTitle}>{pageTitle}</Text>
-          <Text style={styles.metaCaption}>
-            Policy v2.0 · Updated 03 Dec 2026 · ExpressCart India (SilvyOS) ·
-            Governed by laws of India
-          </Text>
-        </View>
+        <ScreenHeader title="Terms and privacy" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} />
 
-        <View style={styles.cardsStack}>
+        <Segmented
+          options={[
+            { value: 'terms', label: 'Terms' },
+            { value: 'privacy', label: 'Privacy' },
+            { value: 'refunds', label: 'Refunds' },
+            { value: 'contact', label: 'Help' },
+          ]}
+          value={activeTab}
+          onChange={setActiveTab}
+        />
+
+        <Text variant="title" style={{ marginTop: SPACE.xxl }} accessibilityRole="header">
+          {pageTitle}
+        </Text>
+        <Text variant="caption" tone="muted" style={{ marginTop: 4, marginBottom: SPACE.lg }}>
+          Version 2.0 · Updated 3 Dec 2026 · Governed by the laws of India
+        </Text>
+
+        <View style={{ gap: SPACE.md }}>
           {sections.map((section) => (
-            <View key={section.title} style={styles.surfaceCard}>
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-              <Text style={styles.sectionBody}>{section.body}</Text>
-            </View>
+            <Card key={section.title}>
+              <Text variant="bodyStrong">{section.title}</Text>
+              <Text tone="muted" style={{ marginTop: SPACE.xs, lineHeight: 22 }} selectable>
+                {section.body}
+              </Text>
+            </Card>
           ))}
         </View>
 
-        {(activeTab === 'privacy' || activeTab === 'contact') &&
-          Boolean(userProfile?.isVerified && sessionToken) && (
-            <TouchableOpacity
-              style={styles.accountLinkBtn}
-              onPress={() => router.push('/auth')}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.accountLinkText}>
-                Manage or delete my account & data
-              </Text>
-            </TouchableOpacity>
-          )}
+        {(activeTab === 'privacy' || activeTab === 'contact') && Boolean(userProfile?.isVerified && sessionToken) ? (
+          <Button label="Manage or delete my account" kind="ghost" size="md" style={{ marginTop: SPACE.lg }} onPress={() => router.push('/auth')} />
+        ) : null}
       </ScrollView>
 
-      <View style={styles.footerBar}>
-        <View style={styles.statusRow}>
-          <View style={styles.statusTag}>
-            <Check
-              size={14}
-              color={COLORS.discountText}
-              strokeWidth={ICON.strokeWidth}
-            />
-            <Text style={styles.statusTagText}>
-              {legalAccepted
-                ? `Accepted${
-                    legalAcceptedAt
-                      ? ` · ${new Date(legalAcceptedAt).toLocaleDateString(
-                          'en-IN'
-                        )}`
-                      : ''
-                  }`
-                : 'Consent required before checkout'}
-            </Text>
-          </View>
-        </View>
-
-        <TouchableOpacity
-          style={styles.primaryButton}
-          onPress={handleConfirmConsent}
-          activeOpacity={0.88}
-        >
-          <Text style={styles.primaryButtonLabel}>
+      <Glass radius={RADII.xl} style={{ position: 'absolute', left: SPACE.md, right: SPACE.md, bottom: insets.bottom + 16 }}>
+        <View style={{ padding: SPACE.sm, gap: SPACE.xs }}>
+          <Text variant="tiny" tone={legalAccepted ? 'green' : 'muted'} style={{ textAlign: 'center', paddingTop: 2 }}>
             {legalAccepted
-              ? 'I agree · Done'
-              : 'Accept Terms, Privacy & Refund Policy'}
+              ? `You agreed${legalAcceptedAt ? ` on ${new Date(legalAcceptedAt).toLocaleDateString('en-IN')}` : ''}`
+              : 'You need to agree before you can pay'}
           </Text>
-        </TouchableOpacity>
-      </View>
-    </SafeAreaView>
+          <Button label={legalAccepted ? 'Done' : 'I agree'} onPress={handleConfirmConsent} />
+        </View>
+      </Glass>
+    </View>
   );
 }
-
-const createStyles = (COLORS: ThemeColors) =>
-  StyleSheet.create({
-    screen: {
-      flex: 1,
-      backgroundColor: COLORS.background,
-    },
-    topTabsWrap: {
-      paddingHorizontal: SPACING.page,
-      paddingTop: SPACING.md,
-      paddingBottom: SPACING.sm,
-      borderBottomWidth: 1,
-      borderBottomColor: COLORS.divider,
-      backgroundColor: COLORS.background,
-    },
-    segmentedTabs: {
-      flexDirection: 'row',
-      backgroundColor: COLORS.surface,
-      borderRadius: RADIUS.card,
-      padding: SPACING.xs,
-      gap: SPACING.xs,
-    },
-    tabBtn: {
-      flex: 1,
-      minHeight: 38,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: SPACING.sm,
-      paddingHorizontal: 6,
-    },
-    tabBtnActive: {
-      backgroundColor: COLORS.background,
-    },
-    tabBtnText: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.captionSize,
-      fontWeight: TYPOGRAPHY.weightRegular,
-      color: COLORS.textSecondary,
-    },
-    tabBtnTextActive: {
-      color: COLORS.textPrimary,
-      fontWeight: TYPOGRAPHY.weightSemibold,
-    },
-    scroll: {
-      flex: 1,
-    },
-    scrollContent: {
-      paddingHorizontal: SPACING.page,
-      paddingTop: SPACING.page,
-      paddingBottom: SPACING.xl,
-    },
-    introBlock: {
-      marginBottom: SPACING.page,
-      gap: SPACING.xs,
-    },
-    pageTitle: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.titleSize,
-      fontWeight: TYPOGRAPHY.weightSemibold,
-      color: COLORS.textPrimary,
-      letterSpacing: -0.3,
-    },
-    metaCaption: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.captionSize,
-      fontWeight: TYPOGRAPHY.weightRegular,
-      color: COLORS.textSecondary,
-    },
-    cardsStack: {
-      gap: SPACING.md,
-    },
-    surfaceCard: {
-      backgroundColor: COLORS.surface,
-      borderRadius: RADIUS.card,
-      padding: SPACING.page,
-      gap: SPACING.xs,
-    },
-    sectionTitle: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.bodySize,
-      fontWeight: TYPOGRAPHY.weightSemibold,
-      color: COLORS.textPrimary,
-    },
-    sectionBody: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.bodySize,
-      fontWeight: TYPOGRAPHY.weightRegular,
-      color: COLORS.textSecondary,
-      lineHeight: 22,
-    },
-    accountLinkBtn: {
-      minHeight: TOUCH_TARGET.min,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginTop: SPACING.md,
-    },
-    accountLinkText: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.bodySize,
-      fontWeight: TYPOGRAPHY.weightSemibold,
-      color: COLORS.accent,
-    },
-    footerBar: {
-      backgroundColor: COLORS.background,
-      borderTopWidth: 1,
-      borderTopColor: COLORS.divider,
-      paddingHorizontal: SPACING.page,
-      paddingTop: SPACING.md,
-      paddingBottom: SPACING.page,
-      gap: SPACING.sm,
-    },
-    statusRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    statusTag: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: SPACING.xs,
-      backgroundColor: COLORS.discountBg,
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.xs,
-      borderRadius: RADIUS.full,
-    },
-    statusTagText: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.captionSize,
-      fontWeight: TYPOGRAPHY.weightMedium,
-      color: COLORS.discountText,
-    },
-    primaryButton: {
-      height: TOUCH_TARGET.primaryButtonHeight,
-      backgroundColor: COLORS.accent,
-      borderRadius: RADIUS.button,
-      alignItems: 'center',
-      justifyContent: 'center',
-      width: '100%',
-    },
-    primaryButtonLabel: {
-      fontFamily: FONTS.sans,
-      fontSize: TYPOGRAPHY.bodySize,
-      fontWeight: TYPOGRAPHY.weightSemibold,
-      color: COLORS.white,
-    },
-  });

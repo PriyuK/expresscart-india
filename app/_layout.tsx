@@ -1,9 +1,10 @@
 import React, { useMemo, useEffect } from 'react';
-import { View, Text, StyleSheet, Platform, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, Platform, TouchableOpacity, useColorScheme } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ArrowLeft, Home, AlertTriangle } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
+import { DARK, LIGHT } from '../theme/ec';
 import {
   ThemeColors,
   getThemeColors,
@@ -91,6 +92,22 @@ export default function RootLayout() {
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const userRole = useCartStore((s) => s.userProfile?.role);
+  const systemScheme = useColorScheme();
+  const palette = isDarkMode ? DARK : LIGHT;
+
+  // "Automatic" appearance follows the phone's light/dark setting.
+  useEffect(() => {
+    useCartStore.getState().syncSystemTheme(systemScheme === 'dark');
+  }, [systemScheme]);
+
+  // Browser chrome (address bar, overscroll) matches the page.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    document.documentElement.style.backgroundColor = palette.bg;
+    document.body.style.backgroundColor = palette.bg;
+    document.documentElement.style.colorScheme = isDarkMode ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', palette.bg);
+  }, [isDarkMode, palette.bg]);
 
   // Staff sign in to the ExpressCart Staff app now; a staff sign-in left over
   // in the shopper app from before the split is signed out here.
@@ -176,13 +193,14 @@ export default function RootLayout() {
             name="auth"
             options={{
               title: 'Account',
-              headerBackTitle: 'Home',
+              headerShown: false,
             }}
           />
           <Stack.Screen
             name="shop"
             options={{
               title: 'Scan items',
+              headerShown: false,
               headerBackTitle: 'Home',
             }}
           />
@@ -190,14 +208,14 @@ export default function RootLayout() {
             name="checkout"
             options={{
               title: 'Checkout',
-              headerBackTitle: 'Cart',
+              headerShown: false,
             }}
           />
           <Stack.Screen
             name="orders"
             options={{
               title: 'Passes & receipts',
-              headerBackTitle: 'Home',
+              headerShown: false,
             }}
           />
           <Stack.Screen name="guard" options={{ headerShown: false }} />
@@ -205,14 +223,14 @@ export default function RootLayout() {
             name="legal"
             options={{
               title: 'Terms & privacy',
-              headerBackTitle: 'Back',
+              headerShown: false,
             }}
           />
           <Stack.Screen
             name="+not-found"
             options={{
               title: 'Page not found',
-              headerBackTitle: 'Home',
+              headerShown: false,
             }}
           />
         </Stack>
@@ -225,7 +243,7 @@ const createStyles = (COLORS: ThemeColors) =>
   StyleSheet.create({
     outerBackdrop: {
       flex: 1,
-      backgroundColor: COLORS.pageBg,
+      backgroundColor: COLORS === getThemeColors(true) ? DARK.bg : LIGHT.bg,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -233,13 +251,13 @@ const createStyles = (COLORS: ThemeColors) =>
       flex: 1,
       width: '100%',
       maxWidth: 480,
-      backgroundColor: COLORS.background,
+      backgroundColor: COLORS === getThemeColors(true) ? DARK.bg : LIGHT.bg,
       overflow: 'hidden',
       ...(Platform.OS === 'web'
         ? {
             borderLeftWidth: 1,
             borderRightWidth: 1,
-            borderColor: COLORS.divider,
+            borderColor: COLORS === getThemeColors(true) ? DARK.border : LIGHT.border,
           }
         : {}),
     },
