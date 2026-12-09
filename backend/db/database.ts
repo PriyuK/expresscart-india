@@ -131,6 +131,7 @@ export interface PaymentEventEntry {
 
 let _pgInitialized = false;
 let _pgInitPromise: Promise<boolean> | null = null;
+let _pgLastInitError = '';
 
 function readEnvLocalValue(keys: string[]): string | null {
   try {
@@ -411,6 +412,7 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
       return true;
     } catch (err) {
       console.error('[ExpressCart DB] Postgres init error:', err);
+      _pgLastInitError = (err as any)?.message || String(err);
       _pgInitPromise = null;
       return false;
     }
@@ -470,7 +472,8 @@ function loadLocalDb(): LocalFallbackDb {
   }
   if (getDatabaseUrl()) {
     throw new Error(
-      'PostgreSQL is configured but could not be initialised. Refusing to fall back to the local JSON database.'
+      'PostgreSQL is configured but could not be initialised. Refusing to fall back to the local JSON database.' +
+        (_pgLastInitError ? ` Cause: ${_pgLastInitError}` : '')
     );
   }
   try {
@@ -675,6 +678,7 @@ export async function dbUpsertStore(
         catalog_size_kb = EXCLUDED.catalog_size_kb
     `;
   }
+  if (pgReady) return store;
   const local = loadLocalDb();
   local.storesById = local.storesById || {};
   local.storesById[store.id] = store;
@@ -746,6 +750,7 @@ export async function dbBulkUpsertProducts(
       );
     }
   }
+  if (pgReady) return products.length;
   const local = loadLocalDb();
   if (replaceAll) {
     local.productsByBarcode = {};
@@ -765,6 +770,7 @@ export async function dbDeleteProduct(barcode: string): Promise<boolean> {
     const sql = getSql()!;
     await sql`DELETE FROM products WHERE barcode = ${clean}`;
   }
+  if (pgReady) return true;
   const local = loadLocalDb();
   if (local.productsByBarcode[clean]) {
     delete local.productsByBarcode[clean];
@@ -824,6 +830,7 @@ export async function dbUpsertProduct(
         image_url = COALESCE(EXCLUDED.image_url, products.image_url)
     `;
   }
+  if (pgReady) return product;
   const local = loadLocalDb();
   local.productsByBarcode[product.barcode] = product;
   saveLocalDb(local);
@@ -842,6 +849,7 @@ export async function dbGetProductByBarcode(
       return mapRowToProduct(rows[0]);
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   return local.productsByBarcode[clean] || SEED_PRODUCTS_BY_BARCODE[clean] || null;
 }
@@ -915,6 +923,7 @@ export async function dbUpsertUser(user: BackendUserProfile): Promise<BackendUse
         legal_policy_version = COALESCE(EXCLUDED.legal_policy_version, users.legal_policy_version)
     `;
   }
+  if (pgReady) return { ...user, role };
   const local = loadLocalDb();
   local.usersByPhone[cleanPhone] = { ...user, role };
   saveLocalDb(local);
@@ -943,6 +952,7 @@ export async function dbDeleteShopperAccount(
     ]);
   }
 
+  if (pgReady) return { deleted: true };
   const local = loadLocalDb();
   if (local.usersByPhone[cleanPhone]?.role !== 'STORE_STAFF') {
     delete local.usersByPhone[cleanPhone];
@@ -1036,6 +1046,7 @@ export async function dbUpsertFamilyRoom(
         updated_at = NOW()
     `;
   }
+  if (pgReady) return room;
   const local = loadLocalDb();
   local.familyRoomsByPin[cleanPin] = room;
   saveLocalDb(local);
@@ -1067,6 +1078,7 @@ export async function dbMarkFamilyRoomPaid(
       WHERE pin_code = ${cleanPin}
     `;
   }
+  if (pgReady) return;
   const local = loadLocalDb();
   const room = local.familyRoomsByPin?.[cleanPin];
   if (room) {
@@ -1153,6 +1165,7 @@ export async function dbSaveOrder(pass: BackendExitPass): Promise<BackendExitPas
         payment_events = EXCLUDED.payment_events
     `;
   }
+  if (pgReady) return pass;
   const local = loadLocalDb();
   local.ordersById[pass.orderId] = pass;
   saveLocalDb(local);
@@ -1217,6 +1230,7 @@ export async function dbGetOrder(orderId: string): Promise<BackendExitPass | nul
       return mapRowToExitPass(rows[0]);
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   return local.ordersById[orderId] || null;
 }
@@ -1233,6 +1247,7 @@ export async function dbGetOrderByRazorpayId(
       return mapRowToExitPass(rows[0]);
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   const match = Object.values(local.ordersById).find(
     (o) => o.razorpayOrderId === razorpayOrderId
@@ -1306,9 +1321,6 @@ export async function dbRecordRazorpayPaymentEvent(params: {
     `;
     if (rows.length > 0) {
       const mapped = mapRowToExitPass(rows[0]);
-      const local = loadLocalDb();
-      local.ordersById[mapped.orderId] = mapped;
-      saveLocalDb(local);
       if (resolvedStatus === 'PAID' && mapped.familySessionCode) {
         await dbMarkFamilyRoomPaid(mapped.familySessionCode, mapped);
       }
@@ -1316,6 +1328,7 @@ export async function dbRecordRazorpayPaymentEvent(params: {
     }
   }
 
+  if (pgReady) return null;
   const local = loadLocalDb();
   const localExisting = Object.values(local.ordersById).find(
     (o) => o.razorpayOrderId === params.razorpayOrderId
@@ -1355,6 +1368,7 @@ export async function dbMarkOrderVerified(
       return mapRowToExitPass(rows[0]);
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   const existing = local.ordersById[orderId];
   if (existing) {
@@ -1390,6 +1404,7 @@ export async function dbSendOrderToCounter(
       return mapRowToExitPass(rows[0]);
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   const existing = local.ordersById[orderId];
   if (existing) {
@@ -1416,6 +1431,7 @@ export async function dbGetOrderByRazorpayPaymentId(
       return mapRowToExitPass(rows[0]);
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   const match = Object.values(local.ordersById).find(
     (o) => o.razorpayPaymentId === cleanId
@@ -1462,13 +1478,11 @@ export async function dbUpdateOrderRefundStatus(params: {
     `;
     if (rows.length > 0) {
       const mapped = mapRowToExitPass(rows[0]);
-      const local = loadLocalDb();
-      local.ordersById[mapped.orderId] = mapped;
-      saveLocalDb(local);
       return mapped;
     }
   }
 
+  if (pgReady) return null;
   const local = loadLocalDb();
   const localExisting = Object.values(local.ordersById).find(
     (o) => o.razorpayPaymentId === params.razorpayPaymentId
@@ -1537,13 +1551,11 @@ export async function dbVerifyOrderWithPhysicalBill(params: {
       `;
       if (rows.length > 0) {
         const mapped = mapRowToExitPass(rows[0]);
-        const local = loadLocalDb();
-        local.ordersById[mapped.orderId] = mapped;
-        saveLocalDb(local);
         return mapped;
       }
     }
   }
+  if (pgReady) return null;
   const local = loadLocalDb();
   const existing = local.ordersById[params.orderId];
   if (existing) {
@@ -1622,6 +1634,7 @@ export async function dbSaveOtpChallenge(
     `;
   }
 
+  if (pgReady) return challenge;
   const local = loadLocalDb();
   if (!local.otpChallengesByPhone) local.otpChallengesByPhone = {};
   local.otpChallengesByPhone[cleanPhone] = challenge;
@@ -1672,6 +1685,7 @@ export async function dbIncrementOtpAttempts(phone: string): Promise<number> {
     }
   }
 
+  if (pgReady) return 0;
   const local = loadLocalDb();
   const existing = local.otpChallengesByPhone?.[cleanPhone];
   if (existing) {
@@ -1690,6 +1704,7 @@ export async function dbDeleteOtpChallenge(phone: string): Promise<void> {
     await sql`DELETE FROM otp_challenges WHERE phone = ${cleanPhone}`;
   }
 
+  if (pgReady) return;
   const local = loadLocalDb();
   if (local.otpChallengesByPhone?.[cleanPhone]) {
     delete local.otpChallengesByPhone[cleanPhone];
@@ -1765,6 +1780,7 @@ export async function dbUpsertStaffAccount(
     `;
   }
 
+  if (pgReady) return normalized;
   const local = loadLocalDb();
   if (!local.staffByEmpId) local.staffByEmpId = buildDefaultStaffByEmpId();
   local.staffByEmpId[normalized.employeeId] = normalized;
