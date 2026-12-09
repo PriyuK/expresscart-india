@@ -26,6 +26,8 @@ export const CONFIG_KEYS = {
   'audit.randomRate': { schema: percent01, default: 0.1 },
   'audit.highValuePaise': { schema: paise, default: 30000 },
   'exitPass.expiryMinutes': { schema: z.number().int().min(5).max(240), default: 45 },
+  // Products with tracked stock and no reorder level of their own get a restock task at or below this
+  'floor.restockAtOrBelow': { schema: z.number().int().min(0).max(100000), default: 5 },
   'checkout.maxItemsSelfCheckout': { schema: z.number().int().min(1).max(1000), default: 200 },
   'checkout.minOrderPaise': { schema: z.number().int().min(100), default: 100 },
   'checkout.counterBelowTrust': { schema: z.number().int().min(0).max(100), default: 40 },
@@ -42,6 +44,7 @@ export type ConfigKey = keyof typeof CONFIG_KEYS;
 export const DEFAULT_BRANCH_EDITABLE: ConfigKey[] = [
   'modules.weightCheck',
   'modules.floorTasks',
+  'floor.restockAtOrBelow',
   'audit.randomRate',
   'audit.highValuePaise',
   'exitPass.expiryMinutes',
@@ -67,6 +70,7 @@ export interface StoreConfig {
   };
   audit: { randomRate: number; highValuePaise: number };
   exitPass: { expiryMinutes: number };
+  floor: { restockAtOrBelow: number };
   checkout: {
     maxItemsSelfCheckout: number;
     minOrderPaise: number;

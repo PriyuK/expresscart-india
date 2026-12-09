@@ -2850,3 +2850,230 @@ export async function dbGetBranchSalesDay(
     })),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Floor tasks (Phase 4b)
+
+export type FloorTaskType = 'RESTOCK' | 'PRICE_TAG' | 'CUSTOMER_HELP' | 'SPILL' | 'OTHER';
+export type FloorTaskStatus = 'OPEN' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED';
+
+export interface FloorTask {
+  id: string;
+  type: FloorTaskType;
+  status: FloorTaskStatus;
+  priority: number;
+  note: string | null;
+  createdByType: 'STAFF' | 'SHOPPER' | 'SYSTEM';
+  createdBy: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  doneAt: string | null;
+  assignedTo: { employeeId: string; name: string } | null;
+  product: { barcode: string; name: string; aisle: string; stockQty: number | null; reorderLevel: number | null } | null;
+}
+
+export class FloorTaskError extends Error {
+  constructor(public code: 'NOT_FOUND' | 'CLOSED' | 'PRODUCT_NOT_FOUND', message: string) {
+    super(message);
+  }
+}
+
+const FLOOR_TASK_SELECT = `
+  SELECT t.*, s.employee_id AS staff_employee_id, s.name AS staff_name,
+         bp.barcode, bp.name AS product_name, bp.aisle, bp.stock_qty, bp.reorder_level
+  FROM floor_tasks t
+  LEFT JOIN staff s ON s.id = t.assigned_to
+  LEFT JOIN branch_products bp ON bp.id = t.branch_product_id`;
+
+const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
+
+function mapFloorTask(r: any): FloorTask {
+  return {
+    id: r.id,
+    type: r.type,
+    status: r.status,
+    priority: Number(r.priority),
+    note: r.note || null,
+    createdByType: r.created_by_type,
+    createdBy: r.created_by || null,
+    createdAt: iso(r.created_at)!,
+    startedAt: iso(r.started_at),
+    doneAt: iso(r.done_at),
+    assignedTo: r.staff_employee_id ? { employeeId: r.staff_employee_id, name: r.staff_name || '' } : null,
+    product: r.barcode
+      ? {
+          barcode: r.barcode,
+          name: r.product_name,
+          aisle: r.aisle || '',
+          stockQty: r.stock_qty === null ? null : Number(r.stock_qty),
+          reorderLevel: r.reorder_level === null ? null : Number(r.reorder_level),
+        }
+      : null,
+  };
+}
+
+/**
+ * Opens a restock task for each tracked product at or below its reorder
+ * level (or the store's threshold), and closes untouched automatic ones whose
+ * stock has recovered. Safe to run on every list.
+ */
+export async function dbSyncRestockTasks(branchId: string, threshold: number): Promise<void> {
+  const sql = getSql()!;
+  await sql.query(
+    `INSERT INTO floor_tasks (branch_id, type, branch_product_id, priority, created_by_type, created_by)
+     SELECT bp.branch_id, 'RESTOCK', bp.id, 2, 'SYSTEM', 'low-stock'
+     FROM branch_products bp
+     WHERE bp.branch_id = $1 AND bp.is_active AND bp.stock_qty IS NOT NULL
+       AND bp.stock_qty <= COALESCE(bp.reorder_level, $2)
+     ON CONFLICT (branch_product_id) WHERE type = 'RESTOCK' AND status IN ('OPEN', 'IN_PROGRESS') DO NOTHING`,
+    [branchId, threshold]
+  );
+  await sql.query(
+    `UPDATE floor_tasks t SET status = 'CANCELLED', done_at = NOW(), note = 'Stock recovered'
+     FROM branch_products bp
+     WHERE bp.id = t.branch_product_id AND t.branch_id = $1 AND t.type = 'RESTOCK'
+       AND t.status = 'OPEN' AND t.created_by_type = 'SYSTEM'
+       AND (NOT bp.is_active OR bp.stock_qty IS NULL OR bp.stock_qty > COALESCE(bp.reorder_level, $2))`,
+    [branchId, threshold]
+  );
+}
+
+/** Open and in-progress tasks (most urgent first), plus ones finished in the last 12 hours. */
+export async function dbListFloorTasks(branchId: string): Promise<FloorTask[]> {
+  const rows = (await getSql()!.query(
+    `${FLOOR_TASK_SELECT}
+     WHERE t.branch_id = $1
+       AND (t.status IN ('OPEN', 'IN_PROGRESS') OR (t.status = 'DONE' AND t.done_at > NOW() - INTERVAL '12 hours'))
+     ORDER BY CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END, t.priority, t.created_at
+     LIMIT 300`,
+    [branchId]
+  )) as any[];
+  return rows.map(mapFloorTask);
+}
+
+async function getFloorTask(id: string, branchId: string): Promise<FloorTask | null> {
+  const rows = (await getSql()!.query(`${FLOOR_TASK_SELECT} WHERE t.id = $1 AND t.branch_id = $2`, [
+    id,
+    branchId,
+  ])) as any[];
+  return rows[0] ? mapFloorTask(rows[0]) : null;
+}
+
+/** Creates a task. A repeat shelf-tag report for the same product returns the open one. */
+export async function dbCreateFloorTask(task: {
+  branchId: string;
+  type: FloorTaskType;
+  barcode?: string;
+  note?: string;
+  priority?: number;
+  createdByType: 'STAFF' | 'SHOPPER' | 'SYSTEM';
+  createdBy?: string;
+}): Promise<FloorTask> {
+  const sql = getSql()!;
+  let productId: string | null = null;
+  if (task.barcode) {
+    const p = (await sql.query(`SELECT id FROM branch_products WHERE branch_id = $1 AND barcode = $2`, [
+      task.branchId,
+      task.barcode,
+    ])) as any[];
+    if (!p[0]) throw new FloorTaskError('PRODUCT_NOT_FOUND', 'That barcode is not in this store’s list.');
+    productId = p[0].id;
+  }
+  const inserted = (await sql.query(
+    `INSERT INTO floor_tasks (branch_id, type, branch_product_id, priority, note, created_by_type, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT DO NOTHING
+     RETURNING id`,
+    [
+      task.branchId,
+      task.type,
+      productId,
+      task.priority ?? 2,
+      task.note ? task.note.slice(0, 300) : null,
+      task.createdByType,
+      task.createdBy ?? null,
+    ]
+  )) as any[];
+  let id = inserted[0]?.id as string | undefined;
+  if (!id && productId) {
+    const open = (await sql.query(
+      `SELECT id FROM floor_tasks WHERE branch_product_id = $1 AND type = $2 AND status IN ('OPEN', 'IN_PROGRESS')`,
+      [productId, task.type]
+    )) as any[];
+    id = open[0]?.id;
+  }
+  const created = id ? await getFloorTask(id, task.branchId) : null;
+  if (!created) throw new FloorTaskError('NOT_FOUND', 'Could not create the task.');
+  return created;
+}
+
+/**
+ * claim: take a task; done: finish it (a restock adds the counted units to
+ * stock and records a RESTOCK movement, in one statement); cancel: drop it.
+ */
+export async function dbUpdateFloorTask(params: {
+  id: string;
+  branchId: string;
+  action: 'claim' | 'done' | 'cancel';
+  staffId: string | null;
+  restockQty?: number;
+}): Promise<FloorTask> {
+  const sql = getSql()!;
+  const qty = Math.max(0, Math.floor(Number(params.restockQty) || 0));
+  let rows: any[];
+  if (params.action === 'claim') {
+    rows = (await sql.query(
+      `UPDATE floor_tasks SET status = 'IN_PROGRESS', assigned_to = $3, started_at = COALESCE(started_at, NOW())
+       WHERE id = $1 AND branch_id = $2 AND status IN ('OPEN', 'IN_PROGRESS') RETURNING id`,
+      [params.id, params.branchId, params.staffId]
+    )) as any[];
+  } else if (params.action === 'cancel') {
+    rows = (await sql.query(
+      `UPDATE floor_tasks SET status = 'CANCELLED', done_at = NOW()
+       WHERE id = $1 AND branch_id = $2 AND status IN ('OPEN', 'IN_PROGRESS') RETURNING id`,
+      [params.id, params.branchId]
+    )) as any[];
+  } else {
+    rows = (await sql.query(
+      `WITH t AS (
+         UPDATE floor_tasks SET status = 'DONE', done_at = NOW(),
+           assigned_to = COALESCE(assigned_to, $3), started_at = COALESCE(started_at, NOW())
+         WHERE id = $1 AND branch_id = $2 AND status IN ('OPEN', 'IN_PROGRESS')
+         RETURNING id, type, branch_product_id
+       ), stocked AS (
+         UPDATE branch_products p SET stock_qty = COALESCE(p.stock_qty, 0) + $4, updated_at = NOW()
+         FROM t WHERE p.id = t.branch_product_id AND t.type = 'RESTOCK' AND $4 > 0
+         RETURNING p.id
+       ), moved AS (
+         INSERT INTO stock_movements (branch_product_id, delta, reason, ref_type, ref_id, staff_id)
+         SELECT id, $4, 'RESTOCK', 'floor_task', $1::text, $3 FROM stocked
+         RETURNING 1
+       )
+       SELECT id FROM t`,
+      [params.id, params.branchId, params.staffId, qty]
+    )) as any[];
+  }
+  if (!rows[0]) {
+    const existing = await getFloorTask(params.id, params.branchId);
+    if (!existing) throw new FloorTaskError('NOT_FOUND', 'Task not found.');
+    throw new FloorTaskError('CLOSED', 'This task is already finished.');
+  }
+  return (await getFloorTask(params.id, params.branchId))!;
+}
+
+/**
+ * Marks an order's exit check as a manager override with its reason. The
+ * exit_checks_keep_override trigger (migration 009) keeps it there when the
+ * order mirror runs again. No-op without the multi-store tables.
+ */
+export async function dbRecordExitOverride(orderId: string, approverEmployeeId: string, reason: string): Promise<void> {
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (!pgReady || !(await multistoreTablesReady())) return;
+  await getSql()!.query(
+    `UPDATE exit_checks ec SET result = 'OVERRIDE', reason = $3,
+       override_by = (SELECT s.id FROM staff s WHERE s.org_id = o.org_id AND s.employee_id = upper($2) LIMIT 1)
+     FROM orders o
+     WHERE ec.order_id = $1 AND o.order_id = ec.order_id`,
+    [orderId, approverEmployeeId, reason.slice(0, 300)]
+  );
+}

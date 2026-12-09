@@ -48,7 +48,8 @@ describe('staff roles', () => {
   it('gives every role a home, and keeps the gate and sales away from floor staff', async () => {
     const { ROLE_TILES } = await import('../../apps/staff/lib/roles');
     for (const tiles of Object.values(ROLE_TILES)) expect(tiles.length).toBeGreaterThan(0);
-    expect(ROLE_TILES.FLOOR_STAFF).toEqual(['lookup']);
+    expect(ROLE_TILES.FLOOR_STAFF).toEqual(['tasks', 'lookup']);
+    expect(ROLE_TILES.GUARD).not.toContain('tasks');
     expect(ROLE_TILES.GUARD).not.toContain('sales');
     expect(ROLE_TILES.BRANCH_MANAGER).toEqual(expect.arrayContaining(['gate', 'lookup', 'sales']));
   });

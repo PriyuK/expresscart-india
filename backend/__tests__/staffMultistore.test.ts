@@ -219,7 +219,7 @@ describe('staff sign-in and actions', () => {
     const approve = (managerEmployeeId: string) =>
       callHandler(ordersHandler, {
         token: guardToken,
-        body: { action: 'approve-exit', orderId, overrideExpired: true, managerEmployeeId, managerPin: PIN },
+        body: { action: 'approve-exit', orderId, overrideExpired: true, overrideReason: 'Card machine was down', managerEmployeeId, managerPin: PIN },
       });
 
     const otherBranch = await approve('MGR-THANE');

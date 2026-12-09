@@ -298,7 +298,7 @@ interface CartState {
   markOrderExitVerified: (
     orderId: string,
     staffId?: string,
-    options?: { overrideExpired?: boolean; managerEmployeeId?: string; managerPin?: string }
+    options?: { overrideExpired?: boolean; overrideReason?: string; managerEmployeeId?: string; managerPin?: string }
   ) => Promise<{
     ok: boolean;
     code?: string;
@@ -1666,7 +1666,7 @@ export const useCartStore = create<CartState>()(
       markOrderExitVerified: async (
         orderId: string,
         staffId = '',
-        options?: { overrideExpired?: boolean; managerEmployeeId?: string; managerPin?: string }
+        options?: { overrideExpired?: boolean; overrideReason?: string; managerEmployeeId?: string; managerPin?: string }
       ) => {
         const res = await callBackendApiWithResult<{
           ok: boolean;
@@ -1679,6 +1679,7 @@ export const useCartStore = create<CartState>()(
             orderId,
             staffId,
             overrideExpired: Boolean(options?.overrideExpired),
+            overrideReason: options?.overrideReason,
             managerEmployeeId: options?.managerEmployeeId,
             managerPin: options?.managerPin,
           },

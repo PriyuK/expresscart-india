@@ -12,6 +12,10 @@
       "destination": "/api/store-tools?tool=sales-export"
     },
     {
+      "source": "/api/floor-tasks",
+      "destination": "/api/store-tools?tool=floor-tasks"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },

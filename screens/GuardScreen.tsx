@@ -262,6 +262,8 @@ export default function GuardAuditScreen() {
   // staff member is not a manager. Cleared after each use; never stored.
   const [managerIdInput, setManagerIdInput] = useState('');
   const [managerPinInput, setManagerPinInput] = useState('');
+  // Why an expired pass is being approved: required, saved with the exit check
+  const [overrideReasonInput, setOverrideReasonInput] = useState('');
   const managerApproval = () =>
     isManager
       ? {}
@@ -1853,18 +1855,28 @@ export default function GuardAuditScreen() {
                     </Text>
                   </TouchableOpacity>
 
+                  {isExpiredPass && !openedAsAlreadyUsed && !gateApproved && (
+                    <TextInput
+                      style={[styles.lookupInput, { marginTop: SPACING.sm }]}
+                      value={overrideReasonInput}
+                      onChangeText={(t) => setOverrideReasonInput(t.slice(0, 300))}
+                      placeholder="Reason for approving (required)"
+                      placeholderTextColor={COLORS.textSecondary}
+                      accessibilityLabel="Reason for approving the expired pass"
+                    />
+                  )}
                   {isExpiredPass && !openedAsAlreadyUsed && !gateApproved && renderManagerApprovalFields()}
                   {isExpiredPass && !openedAsAlreadyUsed && !gateApproved && (
                     <TouchableOpacity
                       style={[styles.secondaryOutlineBtn, { marginTop: SPACING.sm }]}
-                      disabled={approveLoading}
+                      disabled={approveLoading || overrideReasonInput.trim().length < 3}
                       onPress={async () => {
                         setApproveError(null);
                         setApproveLoading(true);
                         const overrideRes = await markOrderExitVerified(
                           scannedPass.orderId,
                           userProfile?.employeeId,
-                          { overrideExpired: true, ...managerApproval() }
+                          { overrideExpired: true, overrideReason: overrideReasonInput.trim(), ...managerApproval() }
                         );
                         setApproveLoading(false);
                         clearManagerApproval();
@@ -1874,6 +1886,7 @@ export default function GuardAuditScreen() {
                           );
                           return;
                         }
+                        setOverrideReasonInput('');
                         setGateApproved(true);
                         if (overrideRes.exitPass) {
                           setScannedPass(overrideRes.exitPass);

@@ -25,6 +25,8 @@ export const RATE_LIMITS = {
   staffPinPerIp: { limit: 20, windowSec: 900 },
   familyJoinPerPhone: { limit: 10, windowSec: 600 },
   familyJoinPerIp: { limit: 30, windowSec: 600 },
+  helpRequestPerPhone: { limit: 3, windowSec: 600 },
+  helpRequestPerIp: { limit: 20, windowSec: 600 },
 } as const;
 
 export function rule(name: keyof typeof RATE_LIMITS, id: string): RateRule {

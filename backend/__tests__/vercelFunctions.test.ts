@@ -24,7 +24,7 @@ describe('Vercel deployment', () => {
   it('routes the manager tools to the shared function, ahead of the catch-all', () => {
     const { rewrites } = JSON.parse(readFileSync(join(root, 'vercel.json'), 'utf8'));
     const index = (src: string) => rewrites.findIndex((r: any) => r.source === src);
-    for (const tool of ['catalog-import', 'sales-export']) {
+    for (const tool of ['catalog-import', 'sales-export', 'floor-tasks']) {
       const i = index(`/api/${tool}`);
       expect(rewrites[i]?.destination).toBe(`/api/store-tools?tool=${tool}`);
       expect(i).toBeLessThan(index('/api/(.*)'));

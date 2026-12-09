@@ -135,7 +135,7 @@ describe('orders: counter checkout', () => {
 describe('orders: gate', () => {
   const expired = () => saveOrder({ timestamp: new Date(Date.now() - 3 * 3600_000).toISOString() });
   const approve = (orderId: string, token: string, extra: Record<string, any> = {}) =>
-    callHandler(ordersHandler, { body: { action: 'approve-exit', orderId, overrideExpired: true, ...extra }, token });
+    callHandler(ordersHandler, { body: { action: 'approve-exit', orderId, overrideExpired: true, overrideReason: 'Shopper was held at the counter', ...extra }, token });
 
   it('an expired pass needs a manager: guard alone is refused, wrong PIN is refused', async () => {
     const order = await expired();
@@ -153,6 +153,13 @@ describe('orders: gate', () => {
 
     const b = await expired();
     expect((await approve(b.orderId, manager())).statusCode).toBe(200);
+  });
+
+  it('an override needs a reason', async () => {
+    const order = await expired();
+    const r = await approve(order.orderId, manager(), { overrideReason: ' ' });
+    expect(r.statusCode).toBe(400);
+    expect(r.payload.code).toBe('OVERRIDE_REASON_REQUIRED');
   });
 
   it('manager PIN guessing is rate-limited', async () => {

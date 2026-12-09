@@ -3,6 +3,7 @@ import {
   dbGetRecentOrders,
   dbSaveOrder,
   dbMarkOrderVerified,
+  dbRecordExitOverride,
   dbSendOrderToCounter,
   dbVerifyOrderWithPhysicalBill,
   dbGetProductByBarcode,
@@ -368,9 +369,20 @@ export default async function handler(req: any, res: any) {
         exitPass: existing,
       });
     }
+    let override: { approvedBy: string; reason: string } | null = null;
     if (validity.isExpired && overrideExpired) {
+      const reason = String(body.overrideReason || '').trim().slice(0, 300);
+      if (reason.length < 3) {
+        return res.status(400).json({
+          ok: false,
+          code: 'OVERRIDE_REASON_REQUIRED',
+          error: 'Say why the expired pass is being approved (for example: shopper was waiting at the counter).',
+          exitPass: existing,
+        });
+      }
       const approval = await authorizeManagerAction(req, res, staffSession, body, 'Approving an expired pass');
       if (!approval) return;
+      override = { approvedBy: approval.approvedBy, reason };
       await dbWriteAudit({
         orgId: staffSession.orgId,
         branchId: staffSession.branchId,
@@ -383,6 +395,7 @@ export default async function handler(req: any, res: any) {
           approvedBy: approval.approvedBy,
           viaManagerPin: approval.viaPin,
           expiredMinutesAgo: validity.expiredMinutesAgo,
+          reason,
         },
         ip: clientIp(req),
       });
@@ -396,6 +409,7 @@ export default async function handler(req: any, res: any) {
     if (!updated) {
       return res.status(404).json({ ok: false, error: 'Order not found' });
     }
+    if (override) await dbRecordExitOverride(cleanOrderId, override.approvedBy, override.reason);
     return res.status(200).json({ ok: true, exitPass: updated });
   }
 
