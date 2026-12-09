@@ -40,6 +40,7 @@
     "zustand": "^5.0.16"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@types/node": "^26.6.6",
     "@types/react": "~19.3.0",
     "docx": "^9.15.3",
@@ -60,7 +61,9 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
-    "bootstrap:manager": "tsx backend/scripts/bootstrapManager.ts"
+    "bootstrap:manager": "tsx backend/scripts/bootstrapManager.ts",
+    "db:migrate": "tsx backend/scripts/migrate.ts",
+    "db:backfill": "tsx backend/scripts/migrate.ts --backfill"
   },
   "private": true
 }
