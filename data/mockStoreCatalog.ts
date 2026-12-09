@@ -1,3 +1,5 @@
+import { evaluateLegacyLine } from '../shared/offers';
+import { paiseToRupees, rupeesToPaise } from '../shared/money';
 export type OfferType = 'NONE' | 'BOGO' | 'BUY_2_EXTRA_10_OFF' | 'BUY_3_GET_15_OFF';
 
 export type PriceSource =
@@ -116,58 +118,21 @@ export const QUICK_TEST_ITEMS: CatalogItem[] = STORE_CATALOG.filter(
 );
 
 /**
- * Computes additional Mart Promo discount (BOGO, Buy 2 Get 10% Off, Buy 3 Get 15% Off)
- * purely offline using the cached catalog rules.
+ * Offline offer preview for one cart line, priced by the shared offers engine
+ * (the server re-prices the bill and its result wins).
  */
 export function calculateOfflinePromoDiscount(
   item: { storePrice: number; offerType?: OfferType },
   quantity: number
 ): { promoDiscount: number; promoAppliedText: string | null; upsellHint: string | null } {
-  const offer = item.offerType || 'NONE';
-  if (offer === 'BOGO') {
-    const freeUnits = Math.floor(quantity / 2);
-    const promoDiscount = freeUnits * item.storePrice;
-    const needsOneMore = quantity % 2 === 1;
-    return {
-      promoDiscount,
-      promoAppliedText:
-        freeUnits > 0 ? `Buy 1 get 1 free applied (-₹${promoDiscount})` : null,
-      upsellHint: needsOneMore
-        ? 'Add 1 more to get it free'
-        : null,
-    };
-  }
-  if (offer === 'BUY_2_EXTRA_10_OFF') {
-    if (quantity >= 2) {
-      const promoDiscount = Math.round(item.storePrice * quantity * 0.1);
-      return {
-        promoDiscount,
-        promoAppliedText: `10% deal applied (-₹${promoDiscount})`,
-        upsellHint: null,
-      };
-    }
-    return {
-      promoDiscount: 0,
-      promoAppliedText: null,
-      upsellHint:
-        quantity === 1 ? 'Add 1 more to save 10%' : null,
-    };
-  }
-  if (offer === 'BUY_3_GET_15_OFF') {
-    if (quantity >= 3) {
-      const promoDiscount = Math.round(item.storePrice * quantity * 0.15);
-      return {
-        promoDiscount,
-        promoAppliedText: `15% deal applied (-₹${promoDiscount})`,
-        upsellHint: null,
-      };
-    }
-    return {
-      promoDiscount: 0,
-      promoAppliedText: null,
-      upsellHint:
-        quantity > 0 ? `Add ${3 - quantity} more to save 15%` : null,
-    };
-  }
-  return { promoDiscount: 0, promoAppliedText: null, upsellHint: null };
+  const line = evaluateLegacyLine(
+    Number.isFinite(item.storePrice) ? rupeesToPaise(item.storePrice) : 0,
+    quantity,
+    item.offerType
+  );
+  return {
+    promoDiscount: paiseToRupees(line.discountPaise),
+    promoAppliedText: line.applied[0]?.text ?? null,
+    upsellHint: line.upsellHint,
+  };
 }
