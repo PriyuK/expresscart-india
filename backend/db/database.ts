@@ -10,7 +10,9 @@ import {
   computeBackendPromoDiscount,
   BackendCatalogItem,
   BackendStoreBranch,
+  OfferType,
 } from './seedData';
+import { rupeesToPaise } from '../../shared/money';
 import { getAuthSecret, hashSecret } from '../lib/auth';
 import { ConfigError, isDeployedEnv } from '../lib/runtimeConfig';
 
@@ -698,6 +700,13 @@ export async function dbUpsertStore(
         catalog_version = EXCLUDED.catalog_version,
         catalog_size_kb = EXCLUDED.catalog_size_kb
     `;
+    if (await multistoreTablesReady()) {
+      await sql`
+        UPDATE branches SET name = ${store.name}, short_name = ${store.shortName}, city = ${store.city},
+               latitude = ${store.latitude}, longitude = ${store.longitude}, gstin = ${store.gstin || null},
+               updated_at = NOW()
+        WHERE legacy_store_id = ${store.id}`;
+    }
   }
   if (pgReady) return store;
   const local = loadLocalDb();
@@ -770,6 +779,7 @@ export async function dbBulkUpsertProducts(
         )
       );
     }
+    await syncLegacyProducts(replaceAll ? null : products.map((p) => p.barcode));
   }
   if (pgReady) return products.length;
   const local = loadLocalDb();
@@ -790,6 +800,7 @@ export async function dbDeleteProduct(barcode: string): Promise<boolean> {
   if (pgReady) {
     const sql = getSql()!;
     await sql`DELETE FROM products WHERE barcode = ${clean}`;
+    await syncLegacyProducts([clean]);
   }
   if (pgReady) return true;
   const local = loadLocalDb();
@@ -850,6 +861,7 @@ export async function dbUpsertProduct(
         is_high_value_audit = EXCLUDED.is_high_value_audit,
         image_url = COALESCE(EXCLUDED.image_url, products.image_url)
     `;
+    await syncLegacyProducts([product.barcode]);
   }
   if (pgReady) return product;
   const local = loadLocalDb();
@@ -2211,4 +2223,242 @@ export async function dbGetBranchConfigSource(ref: string): Promise<BranchConfig
     org: { id: r.org_id, slug: r.slug, name: r.org_name, branding: r.branding, settings: r.org_settings },
     branch: { id: r.branch_id, code: r.code, name: r.branch_name, shortName: r.short_name, settings: r.branch_settings },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Per-branch catalogue (Phase 2c-2). The shopper app, barcode lookups and the
+// bill read branch_products. Rows with source LEGACY mirror the shared
+// products table (kept in step by expresscart_sync_legacy_products, migration
+// 006); rows a manager edited (MANUAL / CSV) belong to that branch only.
+// ---------------------------------------------------------------------------
+
+export interface BranchRef {
+  id: string;
+  orgId: string;
+  name: string;
+  legacyStoreId: string | null;
+}
+
+/**
+ * A branch by UUID, legacy store ID, name or short name. null if there is no
+ * such active branch; undefined when the multi-store tables are not available.
+ */
+export async function dbResolveBranch(ref: string | null | undefined): Promise<BranchRef | null | undefined> {
+  const key = String(ref || '').trim();
+  const pgReady = await ensurePostgresSchemaAndSeed();
+  if (!pgReady || !(await multistoreTablesReady())) return undefined;
+  if (!key) return null;
+  const rows = (await getSql()!`
+    SELECT b.id, b.org_id, b.name, b.legacy_store_id
+    FROM branches b JOIN organizations o ON o.id = b.org_id
+    WHERE b.is_active AND o.is_active
+      AND (b.id::text = ${key} OR b.legacy_store_id = ${key}
+           OR lower(trim(b.name)) = lower(${key}) OR lower(trim(b.short_name)) = lower(${key}))
+    ORDER BY (b.id::text = ${key}) DESC, (b.legacy_store_id = ${key}) DESC, b.created_at
+    LIMIT 1`) as any[];
+  const r = rows[0];
+  return r ? { id: r.id, orgId: r.org_id, name: r.name, legacyStoreId: r.legacy_store_id } : null;
+}
+
+const BRANCH_PRODUCT_SELECT = `
+  SELECT bp.*,
+    (SELECT substring(f.code FROM 8)
+       FROM offer_products op JOIN offers f ON f.id = op.offer_id
+      WHERE op.branch_product_id = bp.id
+        AND f.code LIKE 'LEGACY-%' AND f.is_active
+        AND (f.branch_id IS NULL OR f.branch_id = bp.branch_id)
+        AND (f.starts_at IS NULL OR f.starts_at <= NOW())
+        AND (f.ends_at IS NULL OR f.ends_at > NOW())
+      ORDER BY f.priority DESC, f.code
+      LIMIT 1) AS legacy_offer
+  FROM branch_products bp`;
+
+function mapBranchProductRow(r: any): BackendCatalogItem {
+  const d = (r.display && typeof r.display === 'object' ? r.display : {}) as Record<string, any>;
+  const offerType = (['BOGO', 'BUY_2_EXTRA_10_OFF', 'BUY_3_GET_15_OFF'].includes(r.legacy_offer)
+    ? r.legacy_offer
+    : 'NONE') as OfferType;
+  return {
+    barcode: r.barcode,
+    name: r.name,
+    brand: r.brand || '',
+    unit: r.unit || '',
+    category: r.category || '',
+    mrp: Number(r.mrp_paise) / 100,
+    storePrice: Number(r.price_paise) / 100,
+    weightGrams: Number(r.weight_grams) || 0,
+    emoji: d.emoji || 'SK',
+    bgColor: d.bgColor || '#F4F4F5',
+    accentColor: d.accentColor || '#18181B',
+    aisle: r.aisle || '',
+    gstPercent: Number(r.gst_percent) || 0,
+    offerType,
+    offerTag: d.offerTag || undefined,
+    packageColorHex: d.packageColorHex || '#10B981',
+    packageColorName: d.packageColorName || 'Standard Pack',
+    isQuickTest: Boolean(d.isQuickTest),
+    isHighValueAudit: Boolean(r.is_high_value_audit),
+    imageUrl: r.image_url || undefined,
+    priceSource: (r.price_source as any) || 'ESTIMATED',
+  };
+}
+
+/** Active products of one branch, in the app's catalogue shape (rupees). */
+export async function dbGetBranchCatalog(branchId: string): Promise<BackendCatalogItem[]> {
+  const rows = (await getSql()!.query(
+    `${BRANCH_PRODUCT_SELECT} WHERE bp.branch_id = $1 AND bp.is_active ORDER BY bp.category, bp.name`,
+    [branchId]
+  )) as any[];
+  return rows.map(mapBranchProductRow);
+}
+
+/**
+ * One product of a branch: the item if the branch sells it, null if the
+ * branch has it switched off, undefined if the branch has no row for it.
+ */
+export async function dbGetBranchProduct(
+  branchId: string,
+  barcode: string
+): Promise<BackendCatalogItem | null | undefined> {
+  const clean = String(barcode || '').trim();
+  if (!clean) return undefined;
+  const rows = (await getSql()!.query(
+    `${BRANCH_PRODUCT_SELECT} WHERE bp.branch_id = $1 AND bp.barcode = $2 LIMIT 1`,
+    [branchId, clean]
+  )) as any[];
+  if (rows.length === 0) return undefined;
+  return rows[0].is_active ? mapBranchProductRow(rows[0]) : null;
+}
+
+const LEGACY_OFFERS_FOR_ORG_SQL = `
+  INSERT INTO offers (org_id, code, name, label, type, rule, priority)
+  SELECT $1::uuid, 'LEGACY-' || t.legacy, t.name, t.label, t.type, t.rule::jsonb, 100
+  FROM (VALUES
+    ('BOGO', 'Buy 1 Get 1 Free', 'BUY 1 GET 1', 'BUY_X_GET_Y', '{"buyQty": 1, "getQty": 1, "getPercentOff": 100}'),
+    ('BUY_2_EXTRA_10_OFF', 'Buy 2+ get extra 10% off', 'Buy 2+ get extra 10% off', 'BUY_N_PERCENT_OFF', '{"minQty": 2, "percentOff": 10}'),
+    ('BUY_3_GET_15_OFF', 'Buy 3+ get 15% off', 'Buy 3+ get 15% off', 'BUY_N_PERCENT_OFF', '{"minQty": 3, "percentOff": 15}')
+  ) AS t(legacy, name, label, type, rule)
+  ON CONFLICT (org_id, code) DO NOTHING`;
+
+/**
+ * Creates or updates products for one branch only. The rows become owned by
+ * the branch (source MANUAL / CSV), so the shared list no longer changes them.
+ * With replaceAll, every other product of the branch is switched off.
+ */
+export async function dbUpsertBranchProducts(
+  branch: BranchRef,
+  products: BackendCatalogItem[],
+  options: { source?: 'MANUAL' | 'CSV' | 'EXCEL' | 'POS_API'; replaceAll?: boolean } = {}
+): Promise<number> {
+  const source = options.source ?? 'MANUAL';
+  const byBarcode = new Map<string, BackendCatalogItem>();
+  for (const p of products) {
+    const code = String(p.barcode || '').trim();
+    if (code) byBarcode.set(code, { ...p, barcode: code });
+  }
+  const items = [...byBarcode.values()].map((p) => ({
+    barcode: p.barcode,
+    name: p.name,
+    brand: p.brand ?? null,
+    unit: p.unit ?? null,
+    category: p.category ?? null,
+    mrp_paise: rupeesToPaise(Number(p.mrp) || 0),
+    price_paise: rupeesToPaise(Number(p.storePrice) || 0),
+    gst_percent: Number(p.gstPercent) || 0,
+    weight_grams: Math.round(Number(p.weightGrams) || 0) || null,
+    aisle: p.aisle ?? null,
+    image_url: p.imageUrl ?? null,
+    display: {
+      emoji: p.emoji,
+      bgColor: p.bgColor,
+      accentColor: p.accentColor,
+      packageColorHex: p.packageColorHex,
+      packageColorName: p.packageColorName,
+      isQuickTest: Boolean(p.isQuickTest),
+      offerTag: p.offerTag ?? null,
+    },
+    is_high_value_audit: Boolean(p.isHighValueAudit),
+    price_source: p.priceSource || 'STORE_POS',
+    offer_type: p.offerType && p.offerType !== 'NONE' ? p.offerType : null,
+  }));
+  const sql = getSql()!;
+  const input = JSON.stringify(items);
+  const recordset = `jsonb_to_recordset($2::jsonb) AS i(
+      barcode text, name text, brand text, unit text, category text, mrp_paise bigint, price_paise bigint,
+      gst_percent numeric, weight_grams int, aisle text, image_url text, display jsonb,
+      is_high_value_audit boolean, price_source text, offer_type text)`;
+
+  if (items.length > 0) {
+    await sql.query(
+      `INSERT INTO branch_products (branch_id, barcode, name, brand, unit, category, mrp_paise, price_paise,
+                                    gst_percent, weight_grams, aisle, image_url, display,
+                                    is_high_value_audit, is_active, source, price_source)
+       SELECT $1::uuid, i.barcode, i.name, i.brand, i.unit, i.category, i.mrp_paise, i.price_paise,
+              i.gst_percent, i.weight_grams, i.aisle, i.image_url, i.display,
+              i.is_high_value_audit, TRUE, $3, i.price_source
+       FROM ${recordset}
+       ON CONFLICT (branch_id, barcode) DO UPDATE SET
+         name = EXCLUDED.name, brand = EXCLUDED.brand, unit = EXCLUDED.unit, category = EXCLUDED.category,
+         mrp_paise = EXCLUDED.mrp_paise, price_paise = EXCLUDED.price_paise, gst_percent = EXCLUDED.gst_percent,
+         weight_grams = EXCLUDED.weight_grams, aisle = EXCLUDED.aisle,
+         image_url = COALESCE(EXCLUDED.image_url, branch_products.image_url),
+         display = EXCLUDED.display, is_high_value_audit = EXCLUDED.is_high_value_audit,
+         is_active = TRUE, source = EXCLUDED.source, price_source = EXCLUDED.price_source, updated_at = NOW()`,
+      [branch.id, input, source]
+    );
+    await sql.query(LEGACY_OFFERS_FOR_ORG_SQL, [branch.orgId]);
+    // Offer links follow each item's offerType
+    await sql.query(
+      `DELETE FROM offer_products op
+       USING offers f, branch_products bp, ${recordset}
+       WHERE op.offer_id = f.id AND f.code LIKE 'LEGACY-%'
+         AND bp.id = op.branch_product_id AND bp.branch_id = $1::uuid AND bp.barcode = i.barcode
+         AND f.code IS DISTINCT FROM 'LEGACY-' || i.offer_type`,
+      [branch.id, input]
+    );
+    await sql.query(
+      `INSERT INTO offer_products (offer_id, branch_product_id)
+       SELECT f.id, bp.id
+       FROM ${recordset}
+       JOIN branch_products bp ON bp.branch_id = $1::uuid AND bp.barcode = i.barcode
+       JOIN offers f ON f.org_id = $3::uuid AND f.code = 'LEGACY-' || i.offer_type
+       WHERE i.offer_type IS NOT NULL
+       ON CONFLICT DO NOTHING`,
+      [branch.id, input, branch.orgId]
+    );
+  }
+  if (options.replaceAll) {
+    await sql.query(
+      `UPDATE branch_products SET is_active = FALSE, source = CASE WHEN source = 'LEGACY' THEN 'MANUAL' ELSE source END,
+              updated_at = NOW()
+       WHERE branch_id = $1::uuid AND is_active AND NOT (barcode = ANY ($2::text[]))`,
+      [branch.id, items.map((i) => i.barcode)]
+    );
+  }
+  return items.length;
+}
+
+/** Stops one branch selling a product. The row is kept (order lines point at it). */
+export async function dbDeactivateBranchProduct(branch: BranchRef, barcode: string): Promise<boolean> {
+  const rows = (await getSql()!.query(
+    `UPDATE branch_products SET is_active = FALSE, source = CASE WHEN source = 'LEGACY' THEN 'MANUAL' ELSE source END,
+            updated_at = NOW()
+     WHERE branch_id = $1::uuid AND barcode = $2 RETURNING id`,
+    [branch.id, String(barcode || '').trim()]
+  )) as any[];
+  return rows.length > 0;
+}
+
+/**
+ * After a change to the shared products table, refresh every branch's LEGACY
+ * copies (null = all products). Best effort: without migration 006 it logs and
+ * returns, and the shared table still holds the change.
+ */
+async function syncLegacyProducts(barcodes: string[] | null): Promise<void> {
+  if (!(await multistoreTablesReady())) return;
+  try {
+    await getSql()!.query('SELECT expresscart_sync_legacy_products($1::text[])', [barcodes]);
+  } catch (err: any) {
+    console.warn('[catalog] could not refresh branch copies:', err?.code === '42883' ? 'migration 006 not applied' : err?.message || err);
+  }
 }

@@ -6,6 +6,12 @@ import {
   dbDeleteProduct,
   dbUpsertStore,
   dbWriteAudit,
+  dbResolveBranch,
+  dbGetBranchCatalog,
+  dbGetBranchProduct,
+  dbUpsertBranchProducts,
+  dbDeactivateBranchProduct,
+  BranchRef,
 } from '../db/database';
 import {
   BackendCatalogItem,
@@ -149,6 +155,23 @@ export default async function handler(req: any, res: any) {
         ip: clientIp(req),
       });
 
+    // From Phase 2c-2 a manager's catalogue changes apply to their own store
+    // only. Without the multi-store tables (local development) the shared list
+    // is changed instead, as before.
+    const branch: BranchRef | null | undefined = await dbResolveBranch(
+      staffSession.branchId || staffSession.assignedStore
+    );
+    if (branch === null) {
+      return res.status(409).json({
+        ok: false,
+        code: 'NO_BRANCH',
+        error: 'Your account is not linked to a store. Ask an admin to assign you to one.',
+      });
+    }
+    const currentCatalog = async () =>
+      branch ? dbGetBranchCatalog(branch.id) : (await dbGetCatalogAndStores()).products;
+    const scope = branch ? { scope: 'BRANCH', branch: branch.name } : { scope: 'SHARED' };
+
     const body =
       typeof req.body === 'string'
         ? JSON.parse(req.body || '{}')
@@ -171,14 +194,19 @@ export default async function handler(req: any, res: any) {
         : 'all';
       try {
         const imported = await fetchRealIndiaHypermarketCatalog(resolvedBatch);
-        await dbBulkUpsertProducts(imported, Boolean(replaceAll));
+        if (branch) {
+          await dbUpsertBranchProducts(branch, imported, { source: 'MANUAL', replaceAll: Boolean(replaceAll) });
+        } else {
+          await dbBulkUpsertProducts(imported, Boolean(replaceAll));
+        }
         await audit('CATALOG_IMPORT', 'product', null, {
+          ...scope,
           source: 'OPEN_FACTS_INDIA',
           batch: resolvedBatch,
           count: imported.length,
           replaceAll: Boolean(replaceAll),
         });
-        const { products } = await dbGetCatalogAndStores();
+        const products = await currentCatalog();
         return res.status(200).json({
           ok: true,
           batch: resolvedBatch,
@@ -226,16 +254,19 @@ export default async function handler(req: any, res: any) {
           error: 'No valid products found (each row needs a barcode and name).',
         });
       }
-      const importedCount = await dbBulkUpsertProducts(
-        validItems,
-        Boolean(body.replaceAll)
-      );
+      const importedCount = branch
+        ? await dbUpsertBranchProducts(branch, validItems, {
+            source: 'CSV',
+            replaceAll: Boolean(body.replaceAll),
+          })
+        : await dbBulkUpsertProducts(validItems, Boolean(body.replaceAll));
       await audit('CATALOG_BULK_UPSERT', 'product', null, {
+        ...scope,
         count: importedCount,
         skipped: skippedCount,
         replaceAll: Boolean(body.replaceAll),
       });
-      const { products } = await dbGetCatalogAndStores();
+      const products = await currentCatalog();
       return res.status(200).json({
         ok: true,
         importedCount,
@@ -250,9 +281,13 @@ export default async function handler(req: any, res: any) {
       if (!barcode) {
         return res.status(400).json({ ok: false, error: 'Barcode is required' });
       }
-      await dbDeleteProduct(barcode);
-      await audit('PRODUCT_DELETE', 'product', barcode);
-      const { products } = await dbGetCatalogAndStores();
+      if (branch) {
+        await dbDeactivateBranchProduct(branch, barcode);
+      } else {
+        await dbDeleteProduct(barcode);
+      }
+      await audit('PRODUCT_DELETE', 'product', barcode, scope);
+      const products = await currentCatalog();
       return res.status(200).json({
         ok: true,
         skuCount: products.length,
@@ -313,6 +348,13 @@ export default async function handler(req: any, res: any) {
           `v${new Date().toISOString().slice(0, 10)}`,
         catalogSizeKb: Math.max(1, Number(rawStore.catalogSizeKb) || 412),
       };
+      if (branch && (!branch.legacyStoreId || storeToSave.id !== branch.legacyStoreId)) {
+        return res.status(403).json({
+          ok: false,
+          code: 'OWN_STORE_ONLY',
+          error: 'You can only edit your own store. New stores are added by the chain admin.',
+        });
+      }
       const savedStore = await dbUpsertStore(storeToSave);
       await audit('STORE_UPSERT', 'store', savedStore.id, { name: savedStore.name });
       const { stores } = await dbGetCatalogAndStores();
@@ -331,14 +373,21 @@ export default async function handler(req: any, res: any) {
           error: 'Barcode and product name are required.',
         });
       }
-      const savedProduct = await dbUpsertProduct(itemToSave);
+      let savedProduct = itemToSave;
+      if (branch) {
+        await dbUpsertBranchProducts(branch, [itemToSave], { source: 'MANUAL' });
+        savedProduct = (await dbGetBranchProduct(branch.id, itemToSave.barcode)) || itemToSave;
+      } else {
+        savedProduct = await dbUpsertProduct(itemToSave);
+      }
       await audit('PRODUCT_UPSERT', 'product', savedProduct.barcode, {
+        ...scope,
         name: savedProduct.name,
         mrp: savedProduct.mrp,
         storePrice: savedProduct.storePrice,
         offerType: savedProduct.offerType,
       });
-      const { products } = await dbGetCatalogAndStores();
+      const products = await currentCatalog();
       return res.status(200).json({
         ok: true,
         product: savedProduct,
@@ -354,6 +403,24 @@ export default async function handler(req: any, res: any) {
   // Live single-barcode resolution (Store DB -> Live INR Price Refresh if ESTIMATED -> Open Facts + Live INR Price)
   if (barcode !== undefined && String(barcode).trim() !== '') {
     const cleanBarcode = String(barcode).trim();
+    // The store's own list wins; the shared list and live lookups fill gaps.
+    const lookupBranch = store ? await dbResolveBranch(String(store)) : undefined;
+    const branchId = lookupBranch ? lookupBranch.id : null;
+    if (branchId) {
+      const own = await dbGetBranchProduct(branchId, cleanBarcode);
+      if (own === null) {
+        return res.status(404).json({
+          ok: false,
+          found: false,
+          error: 'This item is not sold at this store.',
+        });
+      }
+      if (own && own.priceSource && own.priceSource !== 'ESTIMATED') {
+        return res.status(200).json({ ok: true, found: true, source: own.priceSource, product: own });
+      }
+    }
+    const asSold = async (p: BackendCatalogItem) =>
+      branchId ? ((await dbGetBranchProduct(branchId, p.barcode)) ?? p) : p;
     const existing = await dbGetProductByBarcode(cleanBarcode);
     if (existing) {
       if (!existing.priceSource || existing.priceSource === 'ESTIMATED') {
@@ -375,7 +442,7 @@ export default async function handler(req: any, res: any) {
             ok: true,
             found: true,
             source: refreshedPrice.priceSource,
-            product: upgraded,
+            product: await asSold(upgraded),
           });
         }
       }
@@ -383,7 +450,7 @@ export default async function handler(req: any, res: any) {
         ok: true,
         found: true,
         source: existing.priceSource || 'STORE_DB',
-        product: existing,
+        product: await asSold(existing),
       });
     }
 
@@ -394,7 +461,7 @@ export default async function handler(req: any, res: any) {
         ok: true,
         found: true,
         source: 'OPEN_FACTS_LIVE',
-        product: saved,
+        product: await asSold(saved),
       });
     }
 
@@ -451,6 +518,12 @@ export default async function handler(req: any, res: any) {
       (b) => b.name === store || b.id === store || b.shortName === store
     );
     if (found) matchedStore = found;
+  }
+
+  // The matched store's own product list (shared list without the new tables)
+  const listBranch = matchedStore ? await dbResolveBranch(matchedStore.id) : undefined;
+  if (listBranch) {
+    products = await dbGetBranchCatalog(listBranch.id);
   }
 
   return res.status(200).json({
