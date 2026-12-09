@@ -2568,3 +2568,177 @@ export async function dbListTrustEvents(phone: string, limit = 50): Promise<Arra
     [phone, Math.min(Math.max(limit, 1), 500)]
   )) as any[];
 }
+
+// ---------------------------------------------------------------------------
+// Catalogue file imports (Phase 3a, migration 008)
+// ---------------------------------------------------------------------------
+
+export interface ImportJobRow {
+  id: string;
+  branchId: string;
+  status: 'PENDING' | 'PREVIEW' | 'APPLIED' | 'FAILED' | 'ROLLED_BACK';
+  source: 'CSV' | 'EXCEL' | 'POS_API';
+  fileName: string | null;
+  rowsTotal: number;
+  rowsOk: number;
+  rowsFailed: number;
+  replaceAll: boolean;
+  diffSummary: any;
+  errors: any[];
+  mapping: Record<string, string> | null;
+  createdBy: string | null;
+  createdAt: string;
+  appliedAt: string | null;
+  rolledBackAt: string | null;
+}
+
+function mapImportJob(r: any): ImportJobRow {
+  const iso = (v: any) => (v ? new Date(v).toISOString() : null);
+  return {
+    id: r.id,
+    branchId: r.branch_id,
+    status: r.status,
+    source: r.source,
+    fileName: r.file_name,
+    rowsTotal: Number(r.rows_total) || 0,
+    rowsOk: Number(r.rows_ok) || 0,
+    rowsFailed: Number(r.rows_failed) || 0,
+    replaceAll: Boolean(r.replace_all),
+    diffSummary: r.diff_summary || {},
+    errors: Array.isArray(r.errors) ? r.errors : [],
+    mapping: r.mapping || null,
+    createdBy: r.created_by,
+    createdAt: iso(r.created_at)!,
+    appliedAt: iso(r.applied_at),
+    rolledBackAt: iso(r.rolled_back_at),
+  };
+}
+
+const IMPORT_MAPPING_NAME = 'File import';
+
+/** The chain's saved column mapping for file imports (field → header text). */
+export async function dbGetImportMapping(orgId: string): Promise<Record<string, string>> {
+  const rows = (await getSql()!.query(
+    `SELECT field_mapping FROM pos_connectors
+     WHERE org_id = $1::uuid AND branch_id IS NULL AND type = 'CSV' AND name = $2
+     ORDER BY updated_at DESC LIMIT 1`,
+    [orgId, IMPORT_MAPPING_NAME]
+  )) as any[];
+  return rows[0]?.field_mapping || {};
+}
+
+export async function dbSaveImportMapping(orgId: string, mapping: Record<string, string>): Promise<void> {
+  const sql = getSql()!;
+  const updated = (await sql.query(
+    `UPDATE pos_connectors SET field_mapping = $3::jsonb, updated_at = NOW()
+     WHERE org_id = $1::uuid AND branch_id IS NULL AND type = 'CSV' AND name = $2 RETURNING id`,
+    [orgId, IMPORT_MAPPING_NAME, JSON.stringify(mapping)]
+  )) as any[];
+  if (updated.length === 0) {
+    await sql.query(
+      `INSERT INTO pos_connectors (org_id, name, type, field_mapping) VALUES ($1::uuid, $2, 'CSV', $3::jsonb)`,
+      [orgId, IMPORT_MAPPING_NAME, JSON.stringify(mapping)]
+    );
+  }
+}
+
+/** Current rows of a store for the given barcodes (and every active row, for "replace all"). */
+export async function dbGetBranchRowsForDiff(
+  branchId: string,
+  barcodes: string[],
+  includeAllActive: boolean
+): Promise<any[]> {
+  return (await getSql()!.query(
+    `${BRANCH_PRODUCT_SELECT}
+     WHERE bp.branch_id = $1::uuid AND (bp.barcode = ANY ($2::text[]) OR ($3 AND bp.is_active))`,
+    [branchId, barcodes, includeAllActive]
+  )) as any[];
+}
+
+export async function dbCreateImportJob(job: {
+  branchId: string;
+  source: 'CSV' | 'EXCEL' | 'POS_API';
+  fileName: string | null;
+  rowsTotal: number;
+  rowsOk: number;
+  rowsFailed: number;
+  replaceAll: boolean;
+  diffSummary: unknown;
+  errors: unknown[];
+  payload: unknown[];
+  mapping: Record<string, string> | null;
+  createdBy: string | null;
+}): Promise<ImportJobRow> {
+  const rows = (await getSql()!.query(
+    `INSERT INTO import_jobs (branch_id, kind, source, file_name, status, rows_total, rows_ok, rows_failed,
+                              replace_all, diff_summary, errors, payload, mapping, created_by)
+     VALUES ($1::uuid, 'CATALOG', $2, $3, 'PREVIEW', $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12)
+     RETURNING *`,
+    [
+      job.branchId,
+      job.source,
+      job.fileName,
+      job.rowsTotal,
+      job.rowsOk,
+      job.rowsFailed,
+      job.replaceAll,
+      JSON.stringify(job.diffSummary),
+      JSON.stringify(job.errors),
+      JSON.stringify(job.payload),
+      job.mapping ? JSON.stringify(job.mapping) : null,
+      asUuid(job.createdBy),
+    ]
+  )) as any[];
+  return mapImportJob(rows[0]);
+}
+
+export async function dbGetImportJob(id: string): Promise<ImportJobRow | null> {
+  if (!asUuid(id)) return null;
+  const rows = (await getSql()!.query(`SELECT * FROM import_jobs WHERE id = $1::uuid`, [id])) as any[];
+  return rows[0] ? mapImportJob(rows[0]) : null;
+}
+
+export async function dbListImportJobs(branchId: string, limit = 20): Promise<ImportJobRow[]> {
+  const rows = (await getSql()!.query(
+    `SELECT * FROM import_jobs WHERE branch_id = $1::uuid AND kind = 'CATALOG'
+     ORDER BY created_at DESC LIMIT $2`,
+    [branchId, Math.min(Math.max(limit, 1), 100)]
+  )) as any[];
+  return rows.map(mapImportJob);
+}
+
+export class ImportJobError extends Error {
+  constructor(public code: 'NOT_FOUND' | 'NOT_PREVIEW' | 'EXPIRED' | 'NOT_APPLIED' | 'NOT_LATEST', message: string) {
+    super(message);
+  }
+}
+
+function importError(err: any): never {
+  const msg = String(err?.message || '');
+  if (msg.includes('IMPORT_NOT_FOUND')) throw new ImportJobError('NOT_FOUND', 'Import not found.');
+  if (msg.includes('IMPORT_NOT_PREVIEW')) throw new ImportJobError('NOT_PREVIEW', 'This import was already applied or cancelled.');
+  if (msg.includes('IMPORT_EXPIRED')) throw new ImportJobError('EXPIRED', 'This preview is older than 24 hours. Upload the file again.');
+  if (msg.includes('IMPORT_NOT_APPLIED')) throw new ImportJobError('NOT_APPLIED', 'Only an applied import can be undone.');
+  if (msg.includes('IMPORT_NOT_LATEST')) {
+    throw new ImportJobError('NOT_LATEST', 'Only the most recent import can be undone; a later import changed these products.');
+  }
+  throw err;
+}
+
+export async function dbApplyImportJob(id: string): Promise<{ written: number; removed: number; new: number }> {
+  try {
+    const rows = (await getSql()!.query(`SELECT expresscart_apply_import($1::uuid) AS r`, [id])) as any[];
+    return rows[0].r;
+  } catch (err) {
+    importError(err);
+  }
+}
+
+export async function dbRollbackImportJob(id: string): Promise<{ restored: number; deactivated: number }> {
+  try {
+    const rows = (await getSql()!.query(`SELECT expresscart_rollback_import($1::uuid) AS r`, [id])) as any[];
+    return rows[0].r;
+  } catch (err) {
+    importError(err);
+  }
+}
