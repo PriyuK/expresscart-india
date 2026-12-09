@@ -12,6 +12,7 @@ import {
   BackendStoreBranch,
 } from './seedData';
 import { getAuthSecret, hashSecret } from '../lib/auth';
+import { ConfigError, isDeployedEnv } from '../lib/runtimeConfig';
 
 export type UserRole = 'SHOPPER' | 'STORE_STAFF';
 
@@ -362,31 +363,9 @@ async function ensurePostgresSchemaAndSeed(): Promise<boolean> {
         sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_events JSONB NOT NULL DEFAULT '[]'::jsonb`,
       ]);
 
-      const emp101Pin = hashSecret('4819');
-      const emp102Pin = hashSecret('2048');
-
-      // Seed default accounts and check store/product counts in parallel
-      const [, , , , existingStores, existingProducts] = await Promise.all([
-        sql`
-          INSERT INTO users (phone, name, role, is_verified, aadhaar_last4, trust_score, wallet_balance)
-          VALUES ('9820411290', 'Aarav Sharma', 'SHOPPER', TRUE, '8492', 98, 0)
-          ON CONFLICT (phone) DO NOTHING
-        `,
-        sql`
-          INSERT INTO users (phone, name, role, employee_id, assigned_store, is_verified, trust_score, wallet_balance)
-          VALUES ('9820099100', 'Rajesh Deshmukh (Gate Staff)', 'STORE_STAFF', 'EMP-101', 'Reliance/DMart Express Pilot - Store #01', TRUE, 100, 0)
-          ON CONFLICT (phone) DO NOTHING
-        `,
-        sql`
-          INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
-          VALUES ('EMP-101', '9820099100', 'Rajesh Deshmukh', 'Reliance/DMart Express Pilot - Store #01', ${emp101Pin.hash}, ${emp101Pin.salt}, TRUE, TRUE)
-          ON CONFLICT (employee_id) DO NOTHING
-        `,
-        sql`
-          INSERT INTO staff_accounts (employee_id, phone, name, assigned_store, pin_hash, pin_salt, is_active, is_manager)
-          VALUES ('EMP-102', '9820099102', 'Priya Nair', 'Reliance/DMart Express Pilot - Store #01', ${emp102Pin.hash}, ${emp102Pin.salt}, TRUE, FALSE)
-          ON CONFLICT (employee_id) DO NOTHING
-        `,
+      // Staff accounts are never seeded into Postgres. Create the first manager
+      // with `npm run bootstrap:manager` (see backend/scripts/bootstrapManager.ts).
+      const [existingStores, existingProducts] = await Promise.all([
         sql`SELECT COUNT(*)::int AS cnt FROM stores`,
         sql`SELECT COUNT(*)::int AS cnt FROM products`,
       ]);
@@ -481,6 +460,19 @@ function buildDefaultStaffByEmpId(): Record<string, BackendStaffAccount> {
 }
 
 function loadLocalDb(): LocalFallbackDb {
+  // The temp-file database is for local development only. Deployed, or with a
+  // configured Postgres that failed to initialise, fail instead of silently
+  // writing to a per-instance temp file.
+  if (isDeployedEnv()) {
+    throw new ConfigError(
+      'DATABASE_URL is not configured. The local JSON fallback database is disabled on deployed environments.'
+    );
+  }
+  if (getDatabaseUrl()) {
+    throw new Error(
+      'PostgreSQL is configured but could not be initialised. Refusing to fall back to the local JSON database.'
+    );
+  }
   try {
     if (fs.existsSync(LOCAL_DB_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_DB_FILE, 'utf-8'));
@@ -1799,19 +1791,20 @@ export function signExitPassPayload(params: {
 }
 
 export function verifyExitPassSignature(pass: BackendExitPass): boolean {
-  if (!pass.signature) return false;
-  if (pass.signature.startsWith('HMAC-SHA256-')) {
-    const expected = signExitPassPayload({
-      orderId: pass.orderId,
-      storeName: pass.storeName,
-      totalPrice: pass.totalPrice,
-      totalItemCount: pass.totalItemCount,
-      cartWeightGrams: pass.cartWeightGrams,
-      customerPhone: pass.customerPhone || '9820411290',
-    });
-    return pass.signature === expected;
-  }
-  return pass.signature.startsWith('SIG-');
+  // Only server-issued HMAC signatures are valid. Client-built "SIG-..." passes
+  // (offline/counter drafts made on the shopper's phone) are never trusted.
+  if (!pass?.signature || !pass.signature.startsWith('HMAC-SHA256-')) return false;
+  const expected = signExitPassPayload({
+    orderId: pass.orderId,
+    storeName: pass.storeName,
+    totalPrice: pass.totalPrice,
+    totalItemCount: pass.totalItemCount,
+    cartWeightGrams: pass.cartWeightGrams,
+    customerPhone: pass.customerPhone || '9820411290',
+  });
+  const a = Buffer.from(pass.signature);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 export {

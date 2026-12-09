@@ -44,18 +44,23 @@
     "@types/react": "~19.3.0",
     "docx": "^9.15.3",
     "jszip": "^3.10.2",
-    "typescript": "~6.0.3"
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
   },
   "scripts": {
     "start": "expo start",
-    "api": "node backend/server.mjs",
-    "backend": "node backend/server.mjs",
+    "api": "tsx backend/devServer.ts",
+    "backend": "tsx backend/devServer.ts",
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
     "build:web": "expo export --platform web",
     "build:apk": "npx eas-cli build -p android --profile preview",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run",
+    "bootstrap:manager": "tsx backend/scripts/bootstrapManager.ts"
   },
   "private": true
 }
