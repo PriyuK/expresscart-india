@@ -1,15 +1,13 @@
 import Razorpay from 'razorpay';
 import {
-  dbGetProductByBarcode,
   dbGetCatalogAndStores,
   dbGetFamilyRoom,
   dbGetUser,
   dbSaveOrder,
   signExitPassPayload,
-  SEED_PRODUCTS_BY_BARCODE,
-  computeBackendPromoDiscount,
   BackendExitPass,
 } from '../db/database';
+import { newOrderId, priceCart } from '../lib/pricing';
 import {
   createRazorpayClient,
   mapRazorpayApiError,
@@ -43,12 +41,16 @@ export default async function handler(req: any, res: any) {
   }
 
   const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'SHOPPER') {
+    return res.status(401).json({
+      ok: false,
+      error: 'Please sign in with your mobile number before paying.',
+    });
+  }
   const body = parseBody(req);
   const {
     storeName,
     paymentMethod = 'Razorpay Checkout',
-    customerName = 'Verified Shopper',
-    customerPhone = '',
     cart1Items = [],
     cart2Items = [],
     isFamilyOrder = false,
@@ -58,16 +60,9 @@ export default async function handler(req: any, res: any) {
     currency = 'INR',
   } = body;
 
-  const cleanPhone =
-    session?.phone || String(customerPhone || '').replace(/\D/g, '').slice(-10);
-  const resolvedCustomerName = session?.name || customerName;
-
-  if (!cleanPhone || cleanPhone.length !== 10) {
-    return res.status(401).json({
-      ok: false,
-      error: 'Please sign in with your mobile number before paying.',
-    });
-  }
+  // The phone number on the order always comes from the signed-in session
+  const cleanPhone = session.phone;
+  const resolvedCustomerName = session.name;
 
   const user = await dbGetUser(cleanPhone);
   if (user && user.trustScore < 40) {
@@ -82,13 +77,6 @@ export default async function handler(req: any, res: any) {
     return res.status(400).json({
       ok: false,
       error: 'Invalid currency: must be a 3-letter ISO 4217 code',
-    });
-  }
-
-  if (!Array.isArray(cart1Items) || !Array.isArray(cart2Items)) {
-    return res.status(400).json({
-      ok: false,
-      error: 'cart1Items and cart2Items must be arrays',
     });
   }
 
@@ -109,72 +97,24 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  const combinedMap: Record<string, any> = {};
-  for (const rawItem of [...cart1Items, ...cart2Items]) {
-    const barcode = String(rawItem?.barcode || '').trim();
-    const qty = Math.floor(Number(rawItem?.quantity) || 0);
-    if (!barcode || qty <= 0) continue;
-
-    const catalogItem =
-      SEED_PRODUCTS_BY_BARCODE[barcode] || (await dbGetProductByBarcode(barcode));
-    if (!catalogItem) {
-      return res.status(400).json({
-        ok: false,
-        error: `Unknown item barcode "${barcode}". Please resync store catalog.`,
-      });
-    }
-
-    const authoritativePrice = catalogItem.storePrice;
-    const authoritativeMrp = catalogItem.mrp || authoritativePrice;
-    const authoritativeWeight = catalogItem.weightGrams || 0;
-    const offerType = catalogItem.offerType || 'NONE';
-
-    if (combinedMap[barcode]) {
-      combinedMap[barcode] = {
-        ...combinedMap[barcode],
-        quantity: combinedMap[barcode].quantity + qty,
-      };
-    } else {
-      combinedMap[barcode] = {
-        ...rawItem,
-        barcode,
-        name: catalogItem.name,
-        storePrice: authoritativePrice,
-        mrp: authoritativeMrp,
-        weightGrams: authoritativeWeight,
-        offerType,
-        quantity: qty,
-      };
-    }
+  // Prices, weights, counts and offers all come from the catalogue, not the phone
+  const priced = await priceCart(cart1Items, cart2Items);
+  if (!priced.ok) {
+    return res.status(priced.status).json({ ok: false, error: priced.error });
   }
-
-  const combinedItems = Object.values(combinedMap);
-  if (combinedItems.length === 0) {
-    return res.status(400).json({
-      ok: false,
-      error: 'Cart is empty: add at least one item before creating an order',
-    });
-  }
-
-  const rawStoreTotal = combinedItems.reduce(
-    (s: number, i: any) => s + i.storePrice * i.quantity,
-    0
-  );
-  const totalMrp = combinedItems.reduce(
-    (s: number, i: any) => s + i.mrp * i.quantity,
-    0
-  );
-  const promoSavings = combinedItems.reduce((s: number, i: any) => {
-    return (
-      s +
-      computeBackendPromoDiscount(
-        { storePrice: i.storePrice, offerType: i.offerType },
-        i.quantity
-      )
-    );
-  }, 0);
-
-  const totalPrice = Math.max(0, rawStoreTotal - promoSavings);
+  const {
+    combinedItems,
+    totalMrp,
+    promoSavings,
+    totalPrice,
+    totalSavings,
+    cart1ItemCount,
+    cart1WeightGrams,
+    cart2ItemCount,
+    cart2WeightGrams,
+    totalItemCount,
+    cartWeightGrams,
+  } = priced.cart;
   const amountSubunits = Math.round(totalPrice * 100);
 
   if (!Number.isInteger(amountSubunits) || amountSubunits < 100) {
@@ -195,7 +135,7 @@ export default async function handler(req: any, res: any) {
     return res.status(mapped.status).json({ ok: false, error: mapped.message });
   }
 
-  const internalOrderId = `EXP-IN-${Math.floor(100000 + Math.random() * 900000)}`;
+  const internalOrderId = newOrderId();
 
   let rzpOrder: any;
   try {
@@ -221,28 +161,6 @@ export default async function handler(req: any, res: any) {
       error: 'Invalid response from payment provider',
     });
   }
-
-  const cart1ItemCount = cart1Items.reduce(
-    (s: number, i: any) => s + (Number(i?.quantity) || 0),
-    0
-  );
-  const cart1WeightGrams = cart1Items.reduce(
-    (s: number, i: any) =>
-      s + (Number(i?.weightGrams) || 0) * (Number(i?.quantity) || 0),
-    0
-  );
-  const cart2ItemCount = cart2Items.reduce(
-    (s: number, i: any) => s + (Number(i?.quantity) || 0),
-    0
-  );
-  const cart2WeightGrams = cart2Items.reduce(
-    (s: number, i: any) =>
-      s + (Number(i?.weightGrams) || 0) * (Number(i?.quantity) || 0),
-    0
-  );
-  const totalItemCount = cart1ItemCount + cart2ItemCount;
-  const cartWeightGrams = cart1WeightGrams + cart2WeightGrams;
-  const totalSavings = totalMrp - totalPrice;
 
   const sortedByPrice = [...combinedItems].sort((a, b) => {
     if (b.storePrice !== a.storePrice) return b.storePrice - a.storePrice;

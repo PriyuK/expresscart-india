@@ -260,3 +260,16 @@ describe('legacy backfill', () => {
     expect(await count(db, 'payments')).toBe(4);
   });
 });
+
+describe('rate-limit counter SQL', () => {
+  it('counts hits in a window and restarts after it', async () => {
+    const { RATE_LIMIT_HIT_SQL } = await import('../db/database');
+    const { db } = await freshDb();
+    await runMigrations(db);
+    const hit = async () => Number((await one<{ hits: number }>(db, RATE_LIMIT_HIT_SQL, ['k1', 60])).hits);
+    expect([await hit(), await hit(), await hit()]).toEqual([1, 2, 3]);
+    await db.query(`UPDATE rate_limits SET window_start = NOW() - INTERVAL '61 seconds' WHERE key = 'k1'`);
+    expect(await hit()).toBe(1);
+    expect(Number((await one<{ hits: number }>(db, RATE_LIMIT_HIT_SQL, ['k2', 60])).hits)).toBe(1);
+  });
+});

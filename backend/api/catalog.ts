@@ -32,7 +32,7 @@ const OFFER_TAG_MAP: Record<OfferType, string | undefined> = {
   NONE: undefined,
   BOGO: 'Buy 1 Get 1 Free',
   BUY_2_EXTRA_10_OFF: 'Buy 2+ get extra 10% off',
-  BUY_3_GET_15_OFF: 'Buy 3+ get ₹15 off',
+  BUY_3_GET_15_OFF: 'Buy 3+ get 15% off',
 };
 
 function normalizeCatalogProduct(product: any): BackendCatalogItem | null {
@@ -126,6 +126,14 @@ export default async function handler(req: any, res: any) {
   if (req.method === 'POST' || req.method === 'PUT') {
     const staffSession = requireStaffSession(req, res);
     if (!staffSession) return;
+    // Prices, products and store details are a manager's job, not the gate's
+    if (!staffSession.isManager) {
+      return res.status(403).json({
+        ok: false,
+        code: 'MANAGER_REQUIRED',
+        error: 'Only a store manager can change products, prices or store details.',
+      });
+    }
 
     const body =
       typeof req.body === 'string'

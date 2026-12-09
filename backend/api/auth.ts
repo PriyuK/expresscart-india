@@ -20,6 +20,7 @@ import {
   sendSmsOtp,
   readEnvFileVar,
 } from '../lib/auth';
+import { clientIp, enforceRateLimits, rule } from '../lib/rateLimit';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -84,6 +85,12 @@ export default async function handler(req: any, res: any) {
   } = body;
   const CURRENT_POLICY_VERSION = '2.0';
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+  const ip = clientIp(req);
+
+  if (action === 'msg91-login' || action === 'firebase-login') {
+    const blocked = await enforceRateLimits(res, [rule('tokenLoginPerIp', ip)], 'Too many sign-in attempts.');
+    if (blocked) return;
+  }
 
   if (action === 'msg91-login') {
     const cleanAccessToken = String(accessToken || '').trim();
@@ -335,6 +342,12 @@ export default async function handler(req: any, res: any) {
         .status(400)
         .json({ ok: false, error: 'Valid 10-digit Indian mobile number required' });
     }
+    const blocked = await enforceRateLimits(
+      res,
+      [rule('otpSendPerPhone', cleanPhone), rule('otpSendPerIp', ip)],
+      'Too many OTP requests.'
+    );
+    if (blocked) return;
 
     const existing = await dbGetOtpChallenge(cleanPhone);
     if (existing) {
@@ -387,6 +400,12 @@ export default async function handler(req: any, res: any) {
         .status(400)
         .json({ ok: false, error: 'Valid 6-digit OTP is required' });
     }
+    const blocked = await enforceRateLimits(
+      res,
+      [rule('otpVerifyPerPhone', cleanPhone), rule('otpVerifyPerIp', ip)],
+      'Too many OTP attempts.'
+    );
+    if (blocked) return;
 
     const challenge = await dbGetOtpChallenge(cleanPhone);
     if (!challenge) {
@@ -474,6 +493,12 @@ export default async function handler(req: any, res: any) {
         .status(400)
         .json({ ok: false, error: '4 to 6 digit Staff PIN is required' });
     }
+    const blocked = await enforceRateLimits(
+      res,
+      [rule('staffPinPerEmployee', cleanEmpId), rule('staffPinPerIp', ip)],
+      'Too many sign-in attempts for this Employee ID.'
+    );
+    if (blocked) return;
 
     const staff = await dbGetStaffByEmployeeId(cleanEmpId);
     if (
@@ -539,15 +564,29 @@ export default async function handler(req: any, res: any) {
       });
     }
 
+    // A manager can add or reset staff for their own store only, and cannot
+    // overwrite another manager's account (use the bootstrap script for that).
+    const managerStore = String(staffSession.assignedStore || '').trim();
+    if (!managerStore) {
+      return res.status(403).json({ ok: false, error: 'Your account has no store assigned.' });
+    }
+    if (assignedStore && String(assignedStore).trim() !== managerStore) {
+      return res.status(403).json({ ok: false, error: 'You can only add staff to your own store.' });
+    }
+    const existingStaff = await dbGetStaffByEmployeeId(cleanEmpId);
+    if (existingStaff && (existingStaff.assignedStore !== managerStore || existingStaff.isManager)) {
+      return res.status(409).json({
+        ok: false,
+        error: `Employee ID ${cleanEmpId} already exists. Choose a different ID.`,
+      });
+    }
+
     const { hash, salt } = hashSecret(cleanPin);
     const created = await dbUpsertStaffAccount({
       employeeId: cleanEmpId,
       phone: cleanPhone,
       name: cleanName,
-      assignedStore:
-        assignedStore ||
-        staffSession.assignedStore ||
-        'Reliance/DMart Express Pilot - Store #01',
+      assignedStore: managerStore,
       pinHash: hash,
       pinSalt: salt,
       isActive: true,
@@ -571,13 +610,26 @@ export default async function handler(req: any, res: any) {
     const staffSession = requireStaffSession(req, res);
     if (!staffSession) return;
 
+    // Guards may apply a penalty (down to -30) or the +1 for a clean exit;
+    // anything larger, including resets, needs a manager.
+    const delta = Math.trunc(Number(trustDelta) || 0);
+    if (delta < -100 || delta > 100) {
+      return res.status(400).json({ ok: false, error: 'Trust change must be between -100 and +100.' });
+    }
+    if ((delta > 1 || delta < -30) && !staffSession.isManager) {
+      return res.status(403).json({
+        ok: false,
+        code: 'MANAGER_REQUIRED',
+        error: 'Only a store manager can make this trust change.',
+      });
+    }
     const user = await dbGetUser(cleanPhone);
-    if (!user) {
+    if (!user || user.role === 'STORE_STAFF') {
       return res.status(404).json({ ok: false, error: 'User not found' });
     }
-    user.trustScore = Math.max(
-      0,
-      Math.min(100, user.trustScore + (Number(trustDelta) || 0))
+    user.trustScore = Math.max(0, Math.min(100, user.trustScore + delta));
+    console.info(
+      `[ExpressCart] Trust ${delta >= 0 ? '+' : ''}${delta} for shopper ending ${cleanPhone.slice(-4)} by ${staffSession.employeeId}`
     );
     const saved = await dbUpsertUser(user);
     return res.status(200).json({ ok: true, userProfile: saved });
