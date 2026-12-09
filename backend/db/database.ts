@@ -2742,3 +2742,110 @@ export async function dbRollbackImportJob(id: string): Promise<{ restored: numbe
     importError(err);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Daily sales export (Phase 3b)
+
+export interface SalesOrderRow {
+  orderId: string;
+  orderNo: number | null;
+  createdAt: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  paymentRef: string;
+  itemCount: number;
+  subtotalPaise: number;
+  discountPaise: number;
+  totalPaise: number;
+  mrpPaise: number;
+  exitVerified: boolean;
+  counterStatus: string | null;
+  counterResolution: string | null;
+  physicalBillRef: string | null;
+  refundStatus: string | null;
+  refundPaise: number;
+  isFamilyOrder: boolean;
+}
+
+export interface SalesLineRow {
+  orderId: string;
+  lineNo: number;
+  barcode: string;
+  posItemId: string | null;
+  pluCode: string | null;
+  name: string;
+  qty: number;
+  unitPricePaise: number;
+  mrpPaise: number | null;
+  discountPaise: number;
+  gstPercent: number | null;
+}
+
+/**
+ * One store's orders for one calendar day in India time (00:00–24:00 IST),
+ * with their lines. Needs the multi-store tables.
+ */
+export async function dbGetBranchSalesDay(
+  branchId: string,
+  day: string
+): Promise<{ orders: SalesOrderRow[]; lines: SalesLineRow[] }> {
+  const sql = getSql()!;
+  const window = `o.branch_id = $1
+    AND o.created_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Kolkata')
+    AND o.created_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')`;
+  const orders = (await sql.query(
+    `SELECT o.order_id, o.order_no, o.created_at, o.payment_method, o.payment_status, o.upi_ref,
+            o.razorpay_payment_id, o.total_item_count, o.subtotal_paise, o.discount_paise, o.total_paise,
+            o.mrp_paise, o.exit_verified, o.counter_status, o.counter_resolution_type, o.physical_bill_ref,
+            o.refund_status, o.refund_amount_paise, o.is_family_order
+     FROM orders o WHERE ${window}
+     ORDER BY o.order_no NULLS LAST, o.created_at`,
+    [branchId, day]
+  )) as any[];
+  const lines = (await sql.query(
+    `SELECT oi.order_id, oi.line_no, oi.barcode, oi.name, oi.qty, oi.unit_price_paise, oi.mrp_paise,
+            oi.discount_paise, oi.gst_percent, bp.pos_item_id, bp.plu_code
+     FROM order_items oi
+     JOIN orders o ON o.order_id = oi.order_id
+     LEFT JOIN branch_products bp ON bp.id = oi.branch_product_id
+     WHERE ${window}
+     ORDER BY o.order_no NULLS LAST, o.created_at, oi.line_no`,
+    [branchId, day]
+  )) as any[];
+  const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
+  return {
+    orders: orders.map((r) => ({
+      orderId: r.order_id,
+      orderNo: r.order_no === null ? null : Number(r.order_no),
+      createdAt: new Date(r.created_at).toISOString(),
+      paymentMethod: r.payment_method,
+      paymentStatus: r.payment_status,
+      paymentRef: r.razorpay_payment_id || r.upi_ref || '',
+      itemCount: num(r.total_item_count),
+      subtotalPaise: num(r.subtotal_paise),
+      discountPaise: num(r.discount_paise),
+      totalPaise: num(r.total_paise),
+      mrpPaise: num(r.mrp_paise),
+      exitVerified: Boolean(r.exit_verified),
+      counterStatus: r.counter_status || null,
+      counterResolution: r.counter_resolution_type || null,
+      physicalBillRef: r.physical_bill_ref || null,
+      refundStatus: r.refund_status || null,
+      refundPaise: num(r.refund_amount_paise),
+      isFamilyOrder: Boolean(r.is_family_order),
+    })),
+    lines: lines.map((r) => ({
+      orderId: r.order_id,
+      lineNo: Number(r.line_no),
+      barcode: r.barcode,
+      posItemId: r.pos_item_id || null,
+      pluCode: r.plu_code || null,
+      name: r.name,
+      qty: Number(r.qty),
+      unitPricePaise: num(r.unit_price_paise),
+      mrpPaise: r.mrp_paise === null ? null : Number(r.mrp_paise),
+      discountPaise: num(r.discount_paise),
+      gstPercent: r.gst_percent === null ? null : Number(r.gst_percent),
+    })),
+  };
+}

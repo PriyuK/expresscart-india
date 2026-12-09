@@ -66,7 +66,8 @@
     "bootstrap:manager": "tsx backend/scripts/bootstrapManager.ts",
     "db:migrate": "tsx backend/scripts/migrate.ts",
     "db:backfill": "tsx backend/scripts/migrate.ts --backfill",
-    "staff": "tsx backend/scripts/staffAdmin.ts"
+    "staff": "tsx backend/scripts/staffAdmin.ts",
+    "sales:export": "tsx backend/scripts/salesExport.ts"
   },
   "private": true
 }
