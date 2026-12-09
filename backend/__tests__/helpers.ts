@@ -41,6 +41,10 @@ export async function callHandler(
       res.payload = payload;
       return res;
     },
+    send(payload: unknown) {
+      res.payload = payload;
+      return res;
+    },
     end: () => res,
   };
   await handler(req, res);
