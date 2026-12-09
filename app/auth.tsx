@@ -7,8 +7,9 @@ import {
   TextInput,
   ScrollView,
   SafeAreaView,
+  Platform,
 } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { ChevronRight, LogOut, Check } from 'lucide-react-native';
 import { useCartStore } from '../store/useCartStore';
 import {
@@ -40,7 +41,6 @@ import {
 
 export default function AuthScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ mode?: string }>();
   const {
     isDarkMode,
     legalAccepted,
@@ -51,7 +51,6 @@ export default function AuthScreen() {
     loginWithOtp,
     loginWithFirebaseToken,
     loginWithMsg91Token,
-    loginAsStaff,
     deleteMyAccount,
     logoutUser,
   } = useCartStore();
@@ -59,15 +58,8 @@ export default function AuthScreen() {
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
 
-  const [authTab, setAuthTab] = useState<'shopper' | 'staff'>(
-    params.mode === 'staff' ? 'staff' : 'shopper'
-  );
   const [name, setName] = useState(userProfile?.name || '');
   const [phone, setPhone] = useState(userProfile?.phone || '');
-  const [employeeId, setEmployeeId] = useState(
-    userProfile?.employeeId || ''
-  );
-  const [staffPin, setStaffPin] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpInput, setOtpInput] = useState('');
   const [pilotOtpHint, setPilotOtpHint] = useState<string | null>(null);
@@ -268,38 +260,6 @@ export default function AuthScreen() {
     router.replace('/');
   };
 
-  const handleStaffLogin = async () => {
-    if (!employeeId.trim()) {
-      setErrorMsg('Please enter your employee ID (e.g. EMP-101).');
-      return;
-    }
-    if (!/^\d{4,6}$/.test(staffPin.trim())) {
-      setErrorMsg('Please enter your 4 to 6 digit Staff PIN.');
-      return;
-    }
-    if (!legalAccepted) {
-      setErrorMsg(
-        'Please accept the Terms & Conditions and Privacy Policy to continue.'
-      );
-      return;
-    }
-
-    setErrorMsg(null);
-    setIsSubmitting(true);
-    const res = await loginAsStaff({
-      employeeId,
-      staffPin,
-    });
-    setIsSubmitting(false);
-
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Invalid Employee ID or Staff PIN.');
-      return;
-    }
-
-    router.replace('/guard');
-  };
-
   const userInitial =
     userProfile?.name ? userProfile.name.trim().charAt(0).toUpperCase() : 'U';
 
@@ -311,42 +271,11 @@ export default function AuthScreen() {
       >
         {isSignedIn && userProfile ? (
           userProfile.role === 'STORE_STAFF' ? (
-            /* SIGNED-IN STORE STAFF */
+            /* A staff sign-in from before the apps were split (the layout signs these out) */
             <View>
-              <View style={styles.profileHeader}>
-                <View style={styles.avatarLarge}>
-                  <Text style={styles.avatarInitialText}>{userInitial}</Text>
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.profileName} numberOfLines={1}>
-                    {userProfile.name}
-                  </Text>
-                  <Text style={styles.profileMeta} numberOfLines={1}>
-                    Staff {userProfile.employeeId} · +91 {userProfile.phone}
-                  </Text>
-                </View>
-              </View>
-
-              <TouchableOpacity
-                style={styles.primaryButton}
-                onPress={() => router.replace('/guard')}
-                activeOpacity={0.88}
-              >
-                <Text style={styles.primaryButtonLabel}>
-                  Open staff terminal
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.signOutRow}
-                onPress={logoutUser}
-                activeOpacity={0.7}
-              >
-                <LogOut
-                  size={ICON.size}
-                  color={COLORS.danger}
-                  strokeWidth={ICON.strokeWidth}
-                />
+              <Text style={styles.pageBody}>Store staff use the ExpressCart Staff app.</Text>
+              <TouchableOpacity style={styles.signOutRow} onPress={logoutUser} activeOpacity={0.7}>
+                <LogOut size={ICON.size} color={COLORS.danger} strokeWidth={ICON.strokeWidth} />
                 <Text style={styles.signOutText}>Sign out</Text>
               </TouchableOpacity>
             </View>
@@ -502,114 +431,15 @@ export default function AuthScreen() {
           <View>
             <View style={styles.introBlock}>
               <Text style={styles.pageTitle}>
-                {authTab === 'staff' ? 'Staff sign in' : 'Sign in'}
+                Sign in
               </Text>
               <Text style={styles.pageBody}>
-                {authTab === 'staff'
-                  ? 'Enter your Employee ID and Staff PIN assigned by your store.'
-                  : usingMsg91Sms
+                {usingMsg91Sms
                   ? 'Enter your mobile number to receive a 4-digit SMS OTP.'
                   : 'Enter your mobile number to receive a 6-digit verification OTP.'}
               </Text>
             </View>
 
-            {authTab === 'staff' ? (
-              <View style={styles.formSection}>
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.fieldLabel}>Employee ID</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={employeeId}
-                    onChangeText={(t) => setEmployeeId(t.toUpperCase())}
-                    placeholder="EMP-101"
-                    placeholderTextColor={COLORS.textSecondary}
-                    autoCapitalize="characters"
-                  />
-                </View>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.fieldLabel}>Staff PIN</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={staffPin}
-                    onChangeText={(t) =>
-                      setStaffPin(t.replace(/\D/g, '').slice(0, 6))
-                    }
-                    placeholder="4 to 6 digit PIN"
-                    placeholderTextColor={COLORS.textSecondary}
-                    keyboardType="numeric"
-                    secureTextEntry
-                    maxLength={6}
-                  />
-                </View>
-
-                <View style={styles.consentRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.consentCheckbox,
-                      legalAccepted && styles.consentCheckboxChecked,
-                    ]}
-                    onPress={() => {
-                      setLegalAccepted(!legalAccepted);
-                      setErrorMsg(null);
-                    }}
-                    activeOpacity={0.75}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: legalAccepted }}
-                  >
-                    {legalAccepted && (
-                      <Check
-                        size={14}
-                        color={COLORS.white}
-                        strokeWidth={ICON.strokeWidth}
-                      />
-                    )}
-                  </TouchableOpacity>
-
-                  <View style={styles.consentTextWrap}>
-                    <Text style={styles.consentText}>
-                      I agree to the{' '}
-                      <Text
-                        style={styles.consentLink}
-                        onPress={() => router.push('/legal?tab=terms')}
-                      >
-                        Terms & Conditions
-                      </Text>
-                      ,{' '}
-                      <Text
-                        style={styles.consentLink}
-                        onPress={() => router.push('/legal?tab=privacy')}
-                      >
-                        Privacy Policy
-                      </Text>
-                      , and{' '}
-                      <Text
-                        style={styles.consentLink}
-                        onPress={() => router.push('/legal?tab=refunds')}
-                      >
-                        Refund Policy
-                      </Text>{' '}
-                      (incl. exit gate verification).
-                    </Text>
-                  </View>
-                </View>
-
-                {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
-
-                <TouchableOpacity
-                  style={styles.primaryButton}
-                  disabled={isSubmitting}
-                  onPress={handleStaffLogin}
-                  activeOpacity={0.88}
-                >
-                  <Text style={styles.primaryButtonLabel}>
-                    {isSubmitting
-                      ? 'Verifying...'
-                      : 'Verify & open staff terminal'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
               <View style={styles.formSection}>
                 <View style={styles.fieldGroup}>
                   <Text style={styles.fieldLabel}>Your name</Text>
@@ -808,29 +638,17 @@ export default function AuthScreen() {
 
                 <View nativeID={RECAPTCHA_CONTAINER_ID} />
               </View>
-            )}
 
-            <TouchableOpacity
-              style={styles.switchRoleLink}
-              onPress={() => {
-                clearFirebasePhoneSession();
-                resetMsg91OtpSession();
-                setAuthTab(authTab === 'shopper' ? 'staff' : 'shopper');
-                setOtpSent(false);
-                setOtpInput('');
-                setPilotOtpHint(null);
-                setStatusHint(null);
-                setResendCooldownSec(0);
-                setRetryCountUsed(0);
-                setErrorMsg(null);
-              }}
-            >
-              <Text style={styles.switchRoleText}>
-                {authTab === 'shopper'
-                  ? 'Store staff? Sign in here'
-                  : 'Back to customer sign in'}
-              </Text>
-            </TouchableOpacity>
+            {Platform.OS === 'web' ? (
+              <TouchableOpacity
+                style={styles.switchRoleLink}
+                onPress={() => {
+                  if (typeof window !== 'undefined') window.location.assign('/staff');
+                }}
+              >
+                <Text style={styles.switchRoleText}>Store staff? Open ExpressCart Staff</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         )}
       </ScrollView>

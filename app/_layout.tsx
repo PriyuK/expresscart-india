@@ -90,6 +90,13 @@ export default function RootLayout() {
   const isDarkMode = useCartStore((s) => s.isDarkMode);
   const COLORS = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+  const userRole = useCartStore((s) => s.userProfile?.role);
+
+  // Staff sign in to the ExpressCart Staff app now; a staff sign-in left over
+  // in the shopper app from before the split is signed out here.
+  useEffect(() => {
+    if (userRole === 'STORE_STAFF') useCartStore.getState().logoutUser();
+  }, [userRole]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -193,13 +200,7 @@ export default function RootLayout() {
               headerBackTitle: 'Home',
             }}
           />
-          <Stack.Screen
-            name="guard"
-            options={{
-              title: 'Store staff',
-              headerBackTitle: 'Home',
-            }}
-          />
+          <Stack.Screen name="guard" options={{ headerShown: false }} />
           <Stack.Screen
             name="legal"
             options={{
