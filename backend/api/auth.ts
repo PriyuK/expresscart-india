@@ -10,6 +10,7 @@ import {
   dbUpsertStaffAccount,
   dbRecordStaffLogin,
   dbWriteAudit,
+  dbRecordTrustEvent,
   isManagerRole,
   StaffWriteError,
   BackendStaffAccount,
@@ -715,6 +716,16 @@ export default async function handler(req: any, res: any) {
     const before = user.trustScore;
     user.trustScore = Math.max(0, Math.min(100, user.trustScore + delta));
     const saved = await dbUpsertUser(user);
+    await dbRecordTrustEvent({
+      phone: cleanPhone,
+      delta: saved.trustScore - before,
+      scoreAfter: saved.trustScore,
+      reason: delta === 1 ? 'CLEAN_EXIT' : 'STAFF_ADJUST',
+      orderId: typeof body.orderId === 'string' ? body.orderId.trim().slice(0, 40) || null : null,
+      orgId: staffSession.orgId,
+      branchId: staffSession.branchId,
+      staffId: staffSession.staffId,
+    });
     await dbWriteAudit({
       orgId: staffSession.orgId,
       branchId: staffSession.branchId,
