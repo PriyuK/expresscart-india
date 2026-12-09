@@ -44,6 +44,28 @@ describe('vercel.json', () => {
   });
 });
 
+describe('the shopper app has no staff screens (4c)', () => {
+  const read = (p: string) => readFileSync(join(root, p), 'utf8');
+
+  it('has no staff sign-in or gate screen', () => {
+    const auth = read('app/auth.tsx');
+    expect(auth).not.toMatch(/loginAsStaff|Staff PIN|staff terminal|mode === 'staff'/);
+    expect(auth).toContain("window.location.assign('/staff')");
+    const guard = read('app/guard.tsx');
+    expect(guard).not.toContain('GuardScreen');
+    expect(guard).toContain('/staff/gate');
+  });
+
+  it('signs out a leftover staff sign-in', () => {
+    expect(read('app/_layout.tsx')).toMatch(/userRole === 'STORE_STAFF'\) useCartStore\.getState\(\)\.logoutUser\(\)/);
+  });
+
+  it('sends old /guard bookmarks to the staff gate', () => {
+    const { redirects } = JSON.parse(read('vercel.json'));
+    expect(redirects).toContainEqual({ source: '/guard', destination: '/staff/gate', permanent: false });
+  });
+});
+
 describe('staff roles', () => {
   it('gives every role a home, and keeps the gate and sales away from floor staff', async () => {
     const { ROLE_TILES } = await import('../../apps/staff/lib/roles');

@@ -2,6 +2,13 @@
   "buildCommand": "npm run build:web",
   "outputDirectory": "dist",
   "framework": null,
+  "redirects": [
+    {
+      "source": "/guard",
+      "destination": "/staff/gate",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/catalog-import",
