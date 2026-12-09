@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { CatalogItem, OfferType } from '../data/mockStoreCatalog';
+import { parseCsv as parseCsvRows } from '../shared/catalogImport';
 
 export const SAMPLE_POS_CSV_TEMPLATE = [
   'barcode,name,brand,unit,category,mrp,store_price,weight_grams,aisle,gst_percent,offer_type',
@@ -54,57 +55,6 @@ const HEADER_ALIASES: Record<string, string> = {
   offertype: 'offerType',
   offer: 'offerType',
 };
-
-function parseCsvRows(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = '';
-  let inQuotes = false;
-
-  const cleanText = text.replace(/^\uFEFF/, '');
-  for (let i = 0; i < cleanText.length; i += 1) {
-    const ch = cleanText[i];
-    const next = cleanText[i + 1];
-
-    if (inQuotes) {
-      if (ch === '"' && next === '"') {
-        field += '"';
-        i += 1;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        field += ch;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(field.trim());
-      field = '';
-    } else if (ch === '\r' && next === '\n') {
-      row.push(field.trim());
-      if (row.some((cell) => cell !== '')) rows.push(row);
-      row = [];
-      field = '';
-      i += 1;
-    } else if (ch === '\n' || ch === '\r') {
-      row.push(field.trim());
-      if (row.some((cell) => cell !== '')) rows.push(row);
-      row = [];
-      field = '';
-    } else {
-      field += ch;
-    }
-  }
-
-  if (field !== '' || row.length > 0) {
-    row.push(field.trim());
-    if (row.some((cell) => cell !== '')) rows.push(row);
-  }
-  return rows;
-}
 
 function normalizeOffer(raw?: string): OfferType {
   const upper = String(raw || 'NONE')
